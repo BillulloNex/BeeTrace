@@ -3,6 +3,7 @@ import { api } from "./api/routes";
 import type { Env } from "./env";
 import { handleQueue } from "./ingest/consumer";
 import { handleLangfuseIngestion, handleOtlpTraces } from "./ingest/http";
+import { handleMcp } from "./mcp/server";
 import { syncAnthropicUsage } from "./sync/anthropic";
 import type { IngestMessage } from "./types";
 
@@ -15,6 +16,9 @@ app.post("/api/public/otel/v1/traces", handleOtlpTraces);
 app.post("/v1/traces", handleOtlpTraces);
 // Langfuse batch ingestion API (older SDKs and custom integrations).
 app.post("/api/public/ingestion", handleLangfuseIngestion);
+
+// MCP server for AI agents: problems, traces, search, usage (read-only).
+app.all("/mcp", handleMcp);
 
 app.route("/", api);
 

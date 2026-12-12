@@ -14,6 +14,7 @@ import type { ObservationPatch, TracePatch } from "../ingest/langfuse-batch";
 import { calculateCost, tokenBuckets, type ModelPrice } from "../pricing/prices";
 import type { Level, Observation, ObservationType } from "../types";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
+import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -869,6 +870,119 @@ export class ProjectStore extends DurableObject<Env> {
         Math.floor(from / HOUR) * HOUR,
       )
       .toArray();
+  }
+
+  /**
+   * What problem detection needs (see src/watch/problems.ts): errors and warnings grouped by name
+   * and message, and per trace name how traces behaved in the window [from, to) and the baseline
+   * [baselineFrom, from). Both must fall within the hot window to be complete.
+   */
+  async signals(q: { from: number; to: number; baselineFrom: number }): Promise<Signals> {
+    const issueRows = this.sql
+      .exec(
+        `SELECT level, name, COALESCE(status_message, '') AS message,
+                SUM(CASE WHEN start_ms >= ? THEN 1 ELSE 0 END) AS window_count,
+                SUM(CASE WHEN start_ms < ? THEN 1 ELSE 0 END) AS baseline_count,
+                MIN(start_ms) AS first_ms, MAX(start_ms) AS last_ms,
+                MAX(CASE WHEN start_ms >= ? THEN trace_id END) AS sample
+         FROM observations
+         WHERE level IN ('ERROR', 'WARNING') AND start_ms >= ? AND start_ms < ?
+         GROUP BY level, name, message ORDER BY window_count DESC LIMIT 1000`,
+        q.from,
+        q.from,
+        q.from,
+        q.baselineFrom,
+        q.to,
+      )
+      .toArray();
+    const issues = new Map<string, IssueGroup>();
+    for (const r of issueRows) {
+      const message = normalizeMessage(String(r.message));
+      const key = `${r.level}|${r.name}|${message}`;
+      const g = issues.get(key) ?? {
+        level: String(r.level) as IssueGroup["level"],
+        name: String(r.name),
+        message,
+        windowCount: 0,
+        baselineCount: 0,
+        firstSeenMs: Number(r.first_ms),
+        lastSeenMs: Number(r.last_ms),
+        sampleTraceId: null,
+      };
+      g.windowCount += Number(r.window_count);
+      g.baselineCount += Number(r.baseline_count);
+      g.firstSeenMs = Math.min(g.firstSeenMs, Number(r.first_ms));
+      g.lastSeenMs = Math.max(g.lastSeenMs, Number(r.last_ms));
+      g.sampleTraceId ??= r.sample === null ? null : String(r.sample);
+      issues.set(key, g);
+    }
+
+    // A trace with no end yet may still be running; only judge empty output on settled traces.
+    const settled = Date.now() - 2 * 60_000;
+    const traceRows = this.sql
+      .exec(
+        `SELECT trace_id, COALESCE(name, '(unnamed)') AS name, start_ms, end_ms, error_count, total_cost, total_tokens,
+                CASE WHEN output_preview IS NULL OR output_preview = '' THEN 0 ELSE 1 END AS has_output
+         FROM traces WHERE start_ms >= ? AND start_ms < ? ORDER BY start_ms DESC LIMIT 50000`,
+        q.baselineFrom,
+        q.to,
+      )
+      .toArray();
+    type Acc = { durations: number[]; traces: number; withErrors: number; empty: number; cost: number; tokens: number };
+    const blank = (): Acc => ({ durations: [], traces: 0, withErrors: 0, empty: 0, cost: 0, tokens: 0 });
+    const groups = new Map<
+      string,
+      { window: Acc; baseline: Acc; slow: { id: string; ms: number } | null; empty: string | null; error: string | null; last: number }
+    >();
+    for (const r of traceRows) {
+      const name = String(r.name);
+      const g = groups.get(name) ?? { window: blank(), baseline: blank(), slow: null, empty: null, error: null, last: 0 };
+      const start = Number(r.start_ms);
+      const inWindow = start >= q.from;
+      const acc = inWindow ? g.window : g.baseline;
+      const duration = Math.max(0, Number(r.end_ms) - start);
+      const id = String(r.trace_id);
+      acc.traces += 1;
+      acc.durations.push(duration);
+      acc.cost += Number(r.total_cost);
+      acc.tokens += Number(r.total_tokens);
+      if (Number(r.error_count) > 0) {
+        acc.withErrors += 1;
+        if (inWindow) g.error ??= id;
+      }
+      if (Number(r.has_output) === 0 && Number(r.end_ms) < settled) {
+        acc.empty += 1;
+        if (inWindow) g.empty ??= id;
+      }
+      if (inWindow && (!g.slow || duration > g.slow.ms)) g.slow = { id, ms: duration };
+      g.last = Math.max(g.last, start);
+      groups.set(name, g);
+    }
+    const stats = (a: Acc) => ({
+      traces: a.traces,
+      withErrors: a.withErrors,
+      emptyOutputs: a.empty,
+      p95DurationMs: p95(a.durations),
+      avgCost: a.traces ? a.cost / a.traces : 0,
+      avgTokens: a.traces ? a.tokens / a.traces : 0,
+    });
+    const traces: TraceGroup[] = [...groups.entries()].map(([name, g]) => ({
+      name,
+      window: stats(g.window),
+      baseline: stats(g.baseline),
+      sampleSlowTraceId: g.slow?.id ?? null,
+      sampleEmptyTraceId: g.empty,
+      sampleErrorTraceId: g.error,
+      lastSeenMs: g.last || null,
+    }));
+
+    const unpricedModels = (await this.unpricedModels(q.from)).map((r) => ({
+      model: String(r.model),
+      generations: Number(r.generations),
+      lastHourMs: Number(r.last_hour),
+    }));
+
+    return { windowFrom: q.from, windowTo: q.to, baselineFrom: q.baselineFrom, issues: [...issues.values()], traces, unpricedModels };
   }
 
   async stats(): Promise<Record<string, number | string | null>> {

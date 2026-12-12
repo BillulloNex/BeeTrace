@@ -67,7 +67,7 @@ export const api = new Hono<App>();
 
 // ------------------------------------------------------------------ public (SDK compatibility)
 
-api.get("/api/public/health", (c) => c.json({ status: "OK", version: "beetrace-0.1.0" }));
+api.get("/api/public/health", (c) => c.json({ status: "OK", version: "beetrace-0.2.0" }));
 
 api.get("/api/public/projects", async (c) => {
   const projectId = await authenticateProject(c.env, c.req.header("authorization"));

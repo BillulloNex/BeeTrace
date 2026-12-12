@@ -46,6 +46,36 @@ Create a project in the dashboard (**Projects → New project**). You get a publ
 
 **Any OpenTelemetry exporter**: use the same endpoint and header. Protobuf and JSON are both accepted, as are gzip and deflate. `/v1/traces` also works.
 
+## Watching for problems (MCP for AI agents)
+
+`https://trace.beenex.company/mcp` is an MCP server (Streamable HTTP) so AI agents can watch your apps and fix
+issues while they are small. It is read-only.
+
+- `problems`: compares the last 24 h with the 7 days before, per project, and lists what is wrong or heading
+  that way, worst first:
+  - errors and warnings that are new or happening more often (grouped by step name and message, with ids and numbers ignored);
+  - a rising share of failing traces;
+  - answers coming back empty;
+  - traces that are slower (p95), cost more, or use more tokens;
+  - regular traffic that stopped;
+  - models with no price.
+
+  Each problem has the numbers and a sample trace.
+- `get_trace`, `get_observation`: the steps of a trace, and one step's full input and output.
+- `list_traces`, `search`, `usage`, `list_projects`.
+
+Auth is either `Authorization: Bearer <ADMIN_PASSWORD>` (every project) or a project's own keys,
+`Authorization: Basic base64(publicKey:secretKey)`. A project's keys can then read that project only, the way
+Langfuse's public API works. Claude Code:
+
+```sh
+claude mcp add --transport http beetrace https://trace.beenex.company/mcp --header "Authorization: Bearer $BEETRACE_ADMIN_PASSWORD"
+```
+
+The watch loop: run `problems`, open the sample trace, find the cause in the app's code or config, ship the fix,
+and check `problems` again later (a fixed problem drops out once the window no longer contains it). The logic
+is in `src/watch/problems.ts` (thresholds: 1.5x the baseline, at least 5 traces on each side, at least 3 events).
+
 ## Claude organization usage
 
 - **Claude Console (API) and Claude Enterprise orgs**: set `ANTHROPIC_ADMIN_KEY`. Use an Admin API key for Console orgs, or a `read:analytics` key for Enterprise. A cron job syncs hourly buckets by model, workspace, API key, product and actor from the Usage and Cost Analytics API.
