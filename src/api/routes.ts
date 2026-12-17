@@ -11,6 +11,7 @@ import {
   sha256Hex,
 } from "../auth";
 import { intVar, type Env } from "../env";
+import { effectiveBucket, parseBucket } from "../store/buckets";
 import { semanticSearch } from "../search/vectors";
 import { forgetCustomModels } from "../pricing/custom";
 import { defaultPattern, expandPrices, validatePattern, type SimplePrices } from "../pricing/simple";
@@ -337,7 +338,8 @@ api.delete("/api/projects/:id/models/:modelId", async (c) => {
 api.get("/api/overview", async (c) => {
   const q = c.req.query();
   const { from, to } = range(q);
-  const bucket = q.bucket === "hour" ? "hour" : "day";
+  // Sub-hour buckets are read from observations, which only exist inside the hot window.
+  const bucket = effectiveBucket(parseBucket(q.bucket), from, to, Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY);
   const groupBy = q.groupBy === "project" ? "project" : (q.groupBy as "model" | "type" | "environment" | undefined) ?? null;
   const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
   const perProject = await Promise.all(

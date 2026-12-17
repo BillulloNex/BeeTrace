@@ -5,8 +5,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Text } from "../catalyst/text";
 import { StackedBars, bucketsBetween, pivotByKey, tokens, usd } from "../components/charts";
 import { useProject } from "../components/layout";
+import { RangePicker, useRange } from "../components/time-range";
 import { TraceNamesCard } from "../components/trace-names-card";
-import { EmptyState, ErrorState, LoadingState, RangeSelect, Stat, TypeBadge, useRange } from "../components/ui";
+import { EmptyState, ErrorState, LoadingState, Stat, TypeBadge } from "../components/ui";
 import { SERIES, fmtNum, fmtUsd } from "../format";
 
 const TOKEN_SERIES = [
@@ -48,26 +49,29 @@ export function DashboardPage() {
   const { projectId, project } = useProject();
   const range = useRange("7d");
   const byModel = useQuery({
-    queryKey: ["overview", projectId, "model", range.key, range.to],
+    queryKey: ["overview", projectId, "model", range.from, range.to, range.bucket],
     queryFn: () => api.overview({ projectId, from: range.from, to: range.to, bucket: range.bucket, groupBy: "model" }),
   });
   const users = useQuery({
-    queryKey: ["top", projectId, "user", range.key, range.to],
+    queryKey: ["top", projectId, "user", range.from, range.to],
     queryFn: () => api.top({ projectId, from: range.from, to: range.to, dim: "user", limit: 10 }),
   });
   const names = useQuery({
-    queryKey: ["top", projectId, "name", range.key, range.to],
+    queryKey: ["top", projectId, "name", range.from, range.to],
     queryFn: () => api.top({ projectId, from: range.from, to: range.to, dim: "name", limit: 10 }),
   });
 
   const traceNames = useQuery({
-    queryKey: ["trace-names", projectId, range.key, range.to],
+    queryKey: ["trace-names", projectId, range.from, range.to],
     queryFn: () => api.traceNames({ projectId, from: range.from, to: range.to, limit: 10 }),
   });
 
   const series = byModel.data?.series ?? [];
   const totals = byModel.data?.totals;
-  const buckets = bucketsBetween(range.from, range.to, range.bucket);
+  // The server may answer sub-hour requests by the hour (minute detail only exists for the last HOT_DAYS).
+  const bucket = byModel.data?.bucket ?? range.bucket;
+  const coarser = byModel.data && byModel.data.bucket !== range.bucket;
+  const buckets = bucketsBetween(range.from, range.to, bucket);
   const costChart = pivotByKey(series, (r) => Number(r.cost), (k) => k || "No model", buckets);
   const tokenRows = sumBy(series, (r) => String(r.bucket));
   const tokenChart = {
@@ -89,8 +93,8 @@ export function DashboardPage() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <Heading>{project?.name ?? "Dashboard"}</Heading>
-        <div>
-          <RangeSelect value={range.key} onChange={range.setKey} />
+        <div className="min-w-0 max-w-full">
+          <RangePicker range={range} />
         </div>
       </div>
 
@@ -120,17 +124,22 @@ export function DashboardPage() {
             <TraceNamesCard from={range.from} data={traceNames.data} isLoading={traceNames.isLoading} error={traceNames.error} />
           </div>
 
-          <div className="mt-14 grid gap-14 xl:grid-cols-2">
+          {coarser ? (
+            <Text className="mt-10">
+              Per-minute detail only exists while spans are kept (14 days by default), so this range is charted and counted by whole hours.
+            </Text>
+          ) : null}
+          <div className={coarser ? "mt-6 grid gap-14 xl:grid-cols-2" : "mt-14 grid gap-14 xl:grid-cols-2"}>
             <section>
               <Subheading>Cost by model</Subheading>
               <div className="mt-4">
-                <StackedBars data={costChart} bucket={range.bucket} format={usd} />
+                <StackedBars data={costChart} bucket={bucket} format={usd} />
               </div>
             </section>
             <section>
               <Subheading>Tokens by type</Subheading>
               <div className="mt-4">
-                <StackedBars data={tokenChart} bucket={range.bucket} format={tokens} />
+                <StackedBars data={tokenChart} bucket={bucket} format={tokens} />
               </div>
             </section>
           </div>

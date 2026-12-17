@@ -5,7 +5,7 @@ import { Link } from "../catalyst/link";
 import { DimList } from "../components/dim-list";
 import { useProject } from "../components/layout";
 import { TracesTable } from "../components/traces-table";
-import { RangeSelect, useRange } from "../components/ui";
+import { RangePicker, useRange } from "../components/time-range";
 
 export function SessionsPage() {
   const { projectId } = useProject();
@@ -14,8 +14,8 @@ export function SessionsPage() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <Heading>Sessions</Heading>
-        <div>
-          <RangeSelect value={range.key} onChange={range.setKey} />
+        <div className="min-w-0 max-w-full">
+          <RangePicker range={range} />
         </div>
       </div>
       <DimList

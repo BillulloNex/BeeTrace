@@ -11,6 +11,7 @@ import {
 import type { NameType, ValueType } from "recharts/types/component/DefaultTooltipContent";
 import type { RollupRow } from "../api";
 import { OTHER_COLOR, SERIES, fmtDay, fmtNum, fmtUsd } from "../format";
+import { bucketsBetween, type Bucket } from "../range";
 
 export interface SeriesDef {
   key: string;
@@ -55,14 +56,7 @@ export function pivotByKey(
   return { rows: [...byBucket.values()].sort((a, b) => a.bucket! - b.bucket!), series: defs };
 }
 
-/** Bucket starts between from and to; day buckets start at local midnight (matches the API's tz param). */
-export function bucketsBetween(from: number, to: number, bucket: "hour" | "day"): number[] {
-  const size = bucket === "hour" ? 3_600_000 : 86_400_000;
-  const shift = bucket === "day" ? new Date().getTimezoneOffset() * 60_000 : 0;
-  const out: number[] = [];
-  for (let t = Math.floor((from - shift) / size) * size + shift; t < to; t += size) out.push(t);
-  return out;
-}
+export { bucketsBetween };
 
 function ChartTooltip({
   active,
@@ -77,14 +71,14 @@ function ChartTooltip({
   label?: unknown;
   series: SeriesDef[];
   format: (v: number) => string;
-  bucket: "hour" | "day";
+  bucket: Bucket;
 }) {
   if (!active || !payload?.length) return null;
   const values = new Map(payload.map((p) => [String(p.dataKey), Number(p.value ?? 0)]));
   const total = [...values.values()].reduce((a, b) => a + b, 0);
   return (
     <div className="min-w-48 rounded-lg bg-white p-3 text-xs/5 shadow-lg ring-1 ring-zinc-950/10 dark:bg-zinc-800 dark:ring-white/10">
-      <div className="mb-1 font-medium text-zinc-950 dark:text-white">{fmtDay(Number(label), bucket)}</div>
+      <div className="mb-1 font-medium text-zinc-950 dark:text-white">{fmtDay(Number(label), bucket, true)}</div>
       {[...series].reverse().map((s) =>
         values.get(s.key) ? (
           <div key={s.key} className="flex items-center justify-between gap-4">
@@ -113,7 +107,7 @@ export function StackedBars({
   height = 260,
 }: {
   data: Stacked;
-  bucket: "hour" | "day";
+  bucket: Bucket;
   format: (v: number) => string;
   height?: number;
 }) {

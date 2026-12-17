@@ -1,3 +1,5 @@
+import type { Bucket } from "./range";
+
 export function fmtUsd(v: number | null | undefined): string {
   const n = Number(v ?? 0);
   if (!Number.isFinite(n) || n === 0) return "$0";
@@ -65,11 +67,14 @@ export function fmtRelative(ms: number | null | undefined, now = Date.now()): st
   return new Date(ms).toLocaleDateString();
 }
 
-export function fmtDay(ms: number, bucket: "hour" | "day" = "day"): string {
+/** A chart bucket's start: dates for day bars, date + hour for hour bars, times for minute bars (`long` adds the date). */
+export function fmtDay(ms: number, bucket: Bucket = "day", long = false): string {
   const d = new Date(ms);
-  return bucket === "hour"
-    ? d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" })
-    : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (bucket === "day") return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (bucket === "hour") return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" });
+  return long
+    ? d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    : d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
 export function shortId(id: string | null | undefined, n = 8): string {

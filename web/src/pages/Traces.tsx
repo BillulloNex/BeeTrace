@@ -11,7 +11,8 @@ import { Label } from "../catalyst/fieldset";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../catalyst/table";
 import { useProject } from "../components/layout";
 import { TracesTable } from "../components/traces-table";
-import { EmptyState, ErrorState, LoadingState, RangeSelect, TypeBadge, useRange } from "../components/ui";
+import { EmptyState, ErrorState, LoadingState, TypeBadge } from "../components/ui";
+import { RangePicker, useRange } from "../components/time-range";
 import { fmtRelative, fmtTime, fmtUsd } from "../format";
 
 /** Keyword hits come back with «…» around the matched terms. */
@@ -124,8 +125,8 @@ export function TracesPage() {
         </div>
         {!q ? (
           <>
-            <div>
-              <RangeSelect value={range.key} onChange={range.setKey} />
+            <div className="min-w-0 max-w-full">
+              <RangePicker range={range} />
             </div>
             <SwitchField>
               <Label>Errors only</Label>

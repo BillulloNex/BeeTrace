@@ -1,5 +1,7 @@
 /** Typed client for the BeeTrace dashboard API (see src/api/routes.ts in the Worker). */
 
+import type { Bucket } from "./range";
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -74,7 +76,7 @@ export interface ProjectRef {
 export interface Overview {
   from: number;
   to: number;
-  bucket: "hour" | "day";
+  bucket: Bucket;
   groupBy: string | null;
   projects: ProjectRef[];
   totals: RollupNumbers;
@@ -243,7 +245,7 @@ export const api = {
   login: (password: string) => request<{ ok: boolean }>("POST", "/api/auth/login", { password }),
   logout: () => request<{ ok: boolean }>("POST", "/api/auth/logout"),
 
-  overview: (p: { from: number; to: number; bucket?: "hour" | "day"; groupBy?: string; projectId?: string }) =>
+  overview: (p: { from: number; to: number; bucket?: Bucket; groupBy?: string; projectId?: string }) =>
     request<Overview>("GET", `/api/overview${qs({ ...p, tz: new Date().getTimezoneOffset() })}`),
   top: (p: { from: number; to: number; dim: string; limit?: number; projectId?: string }) =>
     request<{ dim: string; data: TopRow[] }>("GET", `/api/top${qs(p)}`),

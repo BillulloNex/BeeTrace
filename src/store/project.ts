@@ -13,12 +13,15 @@ import { intVar, type Env } from "../env";
 import type { ObservationPatch, TracePatch } from "../ingest/langfuse-batch";
 import { calculateCost, tokenBuckets, type ModelPrice } from "../pricing/prices";
 import type { Level, Observation, ObservationType } from "../types";
+import { BUCKET_MS, isSubHour, type Bucket } from "./buckets";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
 import { countTraceNames, type TraceNameCount } from "./trace-names";
 import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
+/** Ranges up to this long are counted exactly from observations in dimTop (rollups are per day). */
+const EXACT_DIM_SPAN_MS = 2 * DAY;
 const SCHEMA_VERSION = 1;
 
 type Row = Record<string, SqlStorageValue>;
@@ -68,7 +71,7 @@ export interface TraceQuery {
 export interface RollupQuery {
   from: number;
   to: number;
-  bucket: "hour" | "day";
+  bucket: Bucket;
   groupBy?: "model" | "type" | "environment" | null;
   /** Viewer's offset from UTC in minutes (JS getTimezoneOffset), so day buckets follow local midnight. */
   tzOffsetMin?: number;
@@ -836,11 +839,19 @@ export class ProjectStore extends DurableObject<Env> {
   }
 
   async rollups(q: RollupQuery): Promise<Row[]> {
-    const size = q.bucket === "day" ? DAY : HOUR;
-    const key = q.groupBy === "model" || q.groupBy === "type" || q.groupBy === "environment" ? q.groupBy : "''";
+    const size = BUCKET_MS[q.bucket];
     // Local midnight = UTC midnight + offset (getTimezoneOffset is UTC minus local, e.g. 300 for EST).
     const shift = q.bucket === "day" ? Math.round(Math.max(-840, Math.min(840, q.tzOffsetMin ?? 0))) * 60_000 : 0;
+    const merged = new Map<string, Row>();
 
+    // Sub-hour buckets can't come from the hourly rollups: every observation in [from, to) is
+    // counted where it starts. The API only asks for them inside the hot window (see buckets.ts).
+    if (isSubHour(q.bucket)) {
+      this.addObservations(merged, q.from, q.to, size, shift, q.groupBy);
+      return [...merged.values()].sort((a, b) => Number(a.bucket) - Number(b.bucket));
+    }
+
+    const key = q.groupBy === "model" || q.groupBy === "type" || q.groupBy === "environment" ? q.groupBy : "''";
     // Rollups are hourly. Whole hours inside [from, to) come from them; the partial hours at either
     // end come from the spans themselves, so "past 7 days" starts at the exact minute like Langfuse.
     // An edge older than the hot window (spans deleted) falls back to its whole hour.
@@ -867,39 +878,83 @@ export class ProjectStore extends DurableObject<Env> {
       }
     }
 
-    const rows =
-      rFrom < rTo
-        ? this.sql
-            .exec(
-              `SELECT ((hour - ${shift}) / ${size}) * ${size} + ${shift} AS bucket, ${key} AS key,
-                 ${ROLLUP_COLUMNS.map((c) => `SUM(${c}) AS ${c}`).join(", ")}
-               FROM rollup_hourly WHERE hour >= ? AND hour < ?
-               GROUP BY bucket, key`,
-              rFrom,
-              rTo,
-            )
-            .toArray()
-        : [];
-    if (exact.length === 0) return rows.sort((a, b) => Number(a.bucket) - Number(b.bucket));
-
-    const merged = new Map<string, Row>(rows.map((r) => [`${r.bucket}|${r.key}`, r]));
-    for (const [from, to] of exact) {
-      for (const o of this.sql.exec(`SELECT ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms >= ? AND start_ms < ?`, from, to)) {
-        const c = storedContribution(o);
-        const bucket = Math.floor((c.hour - shift) / size) * size + shift;
-        const k = q.groupBy === "model" ? c.model : q.groupBy === "type" ? c.type : q.groupBy === "environment" ? c.environment : "";
-        const id = `${bucket}|${k}`;
-        const acc = merged.get(id) ?? (Object.fromEntries([["bucket", bucket], ["key", k], ...ROLLUP_COLUMNS.map((col) => [col, 0])]) as Row);
-        const b = c.buckets;
-        const add = [1, c.error, c.generation, b.input, b.output, b.cacheRead, b.cacheWrite, b.reasoning, b.other, c.totalTokens, c.cost];
-        ROLLUP_COLUMNS.forEach((col, i) => (acc[col] = Number(acc[col] ?? 0) + (add[i] ?? 0)));
-        merged.set(id, acc);
+    if (rFrom < rTo) {
+      for (const r of this.sql.exec(
+        `SELECT ((hour - ${shift}) / ${size}) * ${size} + ${shift} AS bucket, ${key} AS key,
+           ${ROLLUP_COLUMNS.map((c) => `SUM(${c}) AS ${c}`).join(", ")}
+         FROM rollup_hourly WHERE hour >= ? AND hour < ?
+         GROUP BY bucket, key`,
+        rFrom,
+        rTo,
+      )) {
+        merged.set(`${r.bucket}|${r.key}`, r);
       }
     }
+    for (const [from, to] of exact) this.addObservations(merged, from, to, size, shift, q.groupBy);
     return [...merged.values()].sort((a, b) => Number(a.bucket) - Number(b.bucket));
   }
 
+  /** Adds the rollup contribution of every observation starting in [from, to) to `merged` (bucket|key rows). */
+  private addObservations(
+    merged: Map<string, Row>,
+    from: number,
+    to: number,
+    size: number,
+    shift: number,
+    groupBy: RollupQuery["groupBy"],
+  ): void {
+    for (const o of this.sql.exec(`SELECT ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms >= ? AND start_ms < ?`, from, to)) {
+      const c = storedContribution(o);
+      // Hour and day buckets are whole hours, so bucketing by the span's hour matches the rollups.
+      const at = size >= HOUR ? c.hour : Number(o.start_ms);
+      const bucket = Math.floor((at - shift) / size) * size + shift;
+      const k = groupBy === "model" ? c.model : groupBy === "type" ? c.type : groupBy === "environment" ? c.environment : "";
+      const id = `${bucket}|${k}`;
+      const acc = merged.get(id) ?? (Object.fromEntries([["bucket", bucket], ["key", k], ...ROLLUP_COLUMNS.map((col) => [col, 0])]) as Row);
+      const b = c.buckets;
+      const add = [1, c.error, c.generation, b.input, b.output, b.cacheRead, b.cacheWrite, b.reasoning, b.other, c.totalTokens, c.cost];
+      ROLLUP_COLUMNS.forEach((col, i) => (acc[col] = Number(acc[col] ?? 0) + (add[i] ?? 0)));
+      merged.set(id, acc);
+    }
+  }
+
   async dimTop(q: { from: number; to: number; dim: string; limit?: number }): Promise<Row[]> {
+    const limit = Math.min(q.limit ?? 50, 500);
+    // The dimension rollups are per UTC day. A short range inside the hot window (e.g. "past 5
+    // min") is counted exactly from its observations instead of from whole days.
+    const hotCutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
+    if (q.to - q.from <= EXACT_DIM_SPAN_MS && q.from >= hotCutoff) {
+      const acc = new Map<string, Row>();
+      // Skip rows that can't carry this dimension (same rules as contribution()'s dims).
+      const only = { user: "user_id != ''", session: "session_id != ''", service: "service_name != ''", name: "type != 'SPAN'" }[q.dim] ?? "1";
+      for (const o of this.sql.exec(
+        `SELECT ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms >= ? AND start_ms < ? AND ${only}`,
+        q.from,
+        q.to,
+      )) {
+        const c = storedContribution(o);
+        for (const [dim, value] of c.dims) {
+          if (dim !== q.dim) continue;
+          const r = acc.get(value) ?? { value, observations: 0, generations: 0, errors: 0, total_tokens: 0, cost: 0, first_day: c.day, last_day: c.day };
+          r.observations = Number(r.observations) + 1;
+          r.generations = Number(r.generations) + c.generation;
+          r.errors = Number(r.errors) + c.error;
+          r.total_tokens = Number(r.total_tokens) + c.totalTokens;
+          r.cost = Number(r.cost) + c.cost;
+          r.first_day = Math.min(Number(r.first_day), c.day);
+          r.last_day = Math.max(Number(r.last_day), c.day);
+          acc.set(value, r);
+        }
+      }
+      return [...acc.values()]
+        .sort(
+          (a, b) =>
+            Number(b.cost) - Number(a.cost) ||
+            Number(b.total_tokens) - Number(a.total_tokens) ||
+            Number(b.observations) - Number(a.observations),
+        )
+        .slice(0, limit);
+    }
     return this.sql
       .exec(
         `SELECT value, SUM(observations) AS observations, SUM(generations) AS generations, SUM(errors) AS errors,
@@ -909,7 +964,7 @@ export class ProjectStore extends DurableObject<Env> {
         q.dim,
         Math.floor(q.from / DAY) * DAY,
         q.to,
-        Math.min(q.limit ?? 50, 500),
+        limit,
       )
       .toArray();
   }

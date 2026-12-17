@@ -6,7 +6,7 @@ import { EmptyState, ErrorState, LoadingState } from "./ui";
 
 const dayLabel = (day: number) => new Date(day).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
-/** Sessions / users table backed by the daily rollups, so it covers any time range. */
+/** Sessions / users table backed by the daily rollups, so it covers any time range (short ranges are counted exactly). */
 export function DimList({
   projectId,
   dim,

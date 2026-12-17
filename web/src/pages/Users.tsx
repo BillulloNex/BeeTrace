@@ -7,7 +7,8 @@ import { Link } from "../catalyst/link";
 import { DimList } from "../components/dim-list";
 import { useProject } from "../components/layout";
 import { TracesTable } from "../components/traces-table";
-import { RangeSelect, Stat, useRange } from "../components/ui";
+import { Stat } from "../components/ui";
+import { RangePicker, useRange } from "../components/time-range";
 import { fmtNum, fmtUsd } from "../format";
 
 export function UsersPage() {
@@ -17,8 +18,8 @@ export function UsersPage() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <Heading>Users</Heading>
-        <div>
-          <RangeSelect value={range.key} onChange={range.setKey} />
+        <div className="min-w-0 max-w-full">
+          <RangePicker range={range} />
         </div>
       </div>
       <DimList
@@ -51,8 +52,8 @@ export function UserDetailPage() {
       </Link>
       <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
         <Heading className="break-all">{userId}</Heading>
-        <div>
-          <RangeSelect value={range.key} onChange={range.setKey} />
+        <div className="min-w-0 max-w-full">
+          <RangePicker range={range} />
         </div>
       </div>
       <div className="mt-8 grid gap-8 sm:grid-cols-2 xl:grid-cols-4">

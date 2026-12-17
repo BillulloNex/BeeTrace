@@ -1,10 +1,8 @@
 import { CheckIcon, ClipboardDocumentIcon } from "@heroicons/react/16/solid";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
 import { Badge } from "../catalyst/badge";
 import { Button } from "../catalyst/button";
 import { Divider } from "../catalyst/divider";
-import { Select } from "../catalyst/select";
 import { Text } from "../catalyst/text";
 
 export function Stat({ title, value, detail }: { title: string; value: string; detail?: React.ReactNode }) {
@@ -87,50 +85,4 @@ export function LevelBadge({ level }: { level: string }) {
   if (level === "ERROR") return <Badge color="red">Error</Badge>;
   if (level === "WARNING") return <Badge color="amber">Warning</Badge>;
   return null;
-}
-
-// ------------------------------------------------------------------ time range (kept in the URL)
-
-export const RANGES = {
-  "24h": { label: "Past 24 hours", ms: 86_400_000, bucket: "hour" as const },
-  "7d": { label: "Past 7 days", ms: 7 * 86_400_000, bucket: "day" as const },
-  "30d": { label: "Past 30 days", ms: 30 * 86_400_000, bucket: "day" as const },
-  "90d": { label: "Past 90 days", ms: 90 * 86_400_000, bucket: "day" as const },
-};
-export type RangeKey = keyof typeof RANGES;
-
-export function useRange(defaultKey: RangeKey = "7d") {
-  const [params, setParams] = useSearchParams();
-  const raw = params.get("range");
-  const key: RangeKey = raw && raw in RANGES ? (raw as RangeKey) : defaultKey;
-  const range = RANGES[key];
-  // Round "now" to the minute so the query key is stable across renders.
-  const to = Math.ceil(Date.now() / 60_000) * 60_000;
-  return {
-    key,
-    from: to - range.ms,
-    to,
-    bucket: range.bucket,
-    setKey: (k: RangeKey) =>
-      setParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set("range", k);
-          return next;
-        },
-        { replace: true },
-      ),
-  };
-}
-
-export function RangeSelect({ value, onChange }: { value: RangeKey; onChange: (k: RangeKey) => void }) {
-  return (
-    <Select aria-label="Time range" value={value} onChange={(e) => onChange(e.target.value as RangeKey)}>
-      {Object.entries(RANGES).map(([k, r]) => (
-        <option key={k} value={k}>
-          {r.label}
-        </option>
-      ))}
-    </Select>
-  );
 }
