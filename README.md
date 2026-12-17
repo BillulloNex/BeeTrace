@@ -132,19 +132,6 @@ The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (
 2. When it prints `MATCH` for a few days, switch the proxy to BeeTrace only: in `proxy/claude-code/wrangler.jsonc` set `LANGFUSE_BASE_URL` to `https://trace.beenex.company`, delete `MIRROR_BASE_URL`, push to `main`.
 3. To stop mirroring instead, delete `MIRROR_BASE_URL` and push.
 
-## Checking that nothing is lost (`scripts/claude-code`)
-
-`beetrace_check.py` is a read-only check, run by launchd every 5 minutes. For every T3 Code Claude
-session idle for 30 minutes (last 7 days), the tokens in the local transcripts (main and subagents,
-deduplicated) must equal the session's total in BeeTrace (`GET /api/public/traces?sessionId=`).
-Any mismatch (missing or counted twice), a failed query, a missing key or the check crashing raises a
-macOS alert dialog, again every 6 hours until fixed or acknowledged (`--ack`). It never sends or
-changes data, so every failure stays visible.
-
-Install or update: `sh scripts/claude-code/install.sh`, from a T3 Code Claude session (reads the
-t3code key from `T3_LANGFUSE_*`) or on a machine with `~/.cursor/langfuse-t3code.env`. Last result:
-`python3 ~/.claude/beetrace/beetrace_check.py --status`; history: `~/.claude/state/beetrace/alerts.log`.
-
 ## Not yet supported
 
 - Langfuse's legacy batch ingestion API (`/api/public/ingestion`). Current Langfuse SDKs use OTLP.
