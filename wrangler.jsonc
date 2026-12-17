@@ -59,9 +59,10 @@
     "EMBED_DIMS": "256",
     // Langfuse mirror (src/ingest/mirror.ts): these projects' clients send only to BeeTrace,
     // so BeeTrace forwards their requests to Langfuse too. t3code (T3 Code Claude/Codex/Pi)
-    // antigravity, and Merrivile-CAD (the merrivile Worker's LANGFUSE_BASE_URL points here).
+    // antigravity, Merrivile-CAD (the merrivile Worker's LANGFUSE_BASE_URL points here) and
+    // everyparent (Cloud Functions geminiProxy, nlpProxy, query_rag in everyparentagent).
     // Never list a key whose client also sends to Langfuse directly.
     "MIRROR_BASE_URL": "https://fuse.beenex.cloud",
-    "MIRROR_PUBLIC_KEYS": "pk-lf-7f37c507-bf3c-4021-9c5e-46c2f990d6e0,pk-lf-a52bbe12-f8d5-4554-af67-8b3421f605ed,pk-lf-bed29637-ab2d-4a0b-8433-367153707d47"
+    "MIRROR_PUBLIC_KEYS": "pk-lf-7f37c507-bf3c-4021-9c5e-46c2f990d6e0,pk-lf-a52bbe12-f8d5-4554-af67-8b3421f605ed,pk-lf-bed29637-ab2d-4a0b-8433-367153707d47,pk-lf-cef5a7c1-1a14-414b-9eed-c8fe42715a94"
   }
 }
