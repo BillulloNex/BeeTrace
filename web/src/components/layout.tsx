@@ -70,8 +70,38 @@ export function lastProject(): string | null {
   }
 }
 
-function ProjectSwitcher({ current }: { current: Project | undefined }) {
+function ProjectMenu({ current }: { current: Project | undefined }) {
   const projects = useProjects();
+  return (
+    <DropdownMenu className="min-w-80 lg:min-w-64" anchor="bottom start">
+      <DropdownItem href="/projects">
+        <Squares2X2Icon />
+        <DropdownLabel>All projects</DropdownLabel>
+      </DropdownItem>
+      <DropdownDivider />
+      <DropdownSection>
+        <DropdownHeading>Projects</DropdownHeading>
+        {(projects.data?.data ?? []).map((p) => (
+          <DropdownItem key={p.id} href={`/project/${p.id}`}>
+            <DropdownLabel>{p.name}</DropdownLabel>
+            {p.id === current?.id ? (
+              <span className="col-start-5 row-start-1 flex justify-self-end">
+                <CheckIcon className="size-4 fill-current" aria-label="current project" />
+              </span>
+            ) : null}
+          </DropdownItem>
+        ))}
+      </DropdownSection>
+      <DropdownDivider />
+      <DropdownItem href="/projects?new=1">
+        <PlusIcon />
+        <DropdownLabel>New project…</DropdownLabel>
+      </DropdownItem>
+    </DropdownMenu>
+  );
+}
+
+function ProjectSwitcher({ current }: { current: Project | undefined }) {
   return (
     <Dropdown>
       <DropdownButton as={SidebarItem}>
@@ -79,31 +109,21 @@ function ProjectSwitcher({ current }: { current: Project | undefined }) {
         <SidebarLabel>{current?.name ?? "BeeTrace"}</SidebarLabel>
         <ChevronDownIcon />
       </DropdownButton>
-      <DropdownMenu className="min-w-80 lg:min-w-64" anchor="bottom start">
-        <DropdownItem href="/projects">
-          <Squares2X2Icon />
-          <DropdownLabel>All projects</DropdownLabel>
-        </DropdownItem>
-        <DropdownDivider />
-        <DropdownSection>
-          <DropdownHeading>Projects</DropdownHeading>
-          {(projects.data?.data ?? []).map((p) => (
-            <DropdownItem key={p.id} href={`/project/${p.id}`}>
-              <DropdownLabel>{p.name}</DropdownLabel>
-              {p.id === current?.id ? (
-                <span className="col-start-5 row-start-1 flex justify-self-end">
-                  <CheckIcon className="size-4 fill-current" aria-label="current project" />
-                </span>
-              ) : null}
-            </DropdownItem>
-          ))}
-        </DropdownSection>
-        <DropdownDivider />
-        <DropdownItem href="/projects?new=1">
-          <PlusIcon />
-          <DropdownLabel>New project…</DropdownLabel>
-        </DropdownItem>
-      </DropdownMenu>
+      <ProjectMenu current={current} />
+    </Dropdown>
+  );
+}
+
+/** The same switcher in the mobile top bar, so changing project doesn't need the sidebar. */
+function NavbarProjectSwitcher({ current }: { current: Project | undefined }) {
+  return (
+    <Dropdown>
+      <DropdownButton as={NavbarItem}>
+        <Logo data-slot="avatar" className="size-6" />
+        <NavbarLabel>{current?.name ?? "BeeTrace"}</NavbarLabel>
+        <ChevronDownIcon />
+      </DropdownButton>
+      <ProjectMenu current={current} />
     </Dropdown>
   );
 }
@@ -121,11 +141,8 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
     <SidebarLayout
       navbar={
         <Navbar>
-          <NavbarSection>
-            <NavbarItem href={base ?? "/projects"}>
-              <Logo data-slot="avatar" className="size-6" />
-              <NavbarLabel>{current?.name ?? "BeeTrace"}</NavbarLabel>
-            </NavbarItem>
+          <NavbarSection className="min-w-0">
+            <NavbarProjectSwitcher current={current} />
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
