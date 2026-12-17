@@ -132,26 +132,18 @@ The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (
 2. When it prints `MATCH` for a few days, switch the proxy to BeeTrace only: in `proxy/claude-code/wrangler.jsonc` set `LANGFUSE_BASE_URL` to `https://trace.beenex.company`, delete `MIRROR_BASE_URL`, push to `main`.
 3. To stop mirroring instead, delete `MIRROR_BASE_URL` and push.
 
-## Nothing lost: Claude Code safety net (`scripts/claude-code`)
+## Checking that nothing is lost (`scripts/claude-code`)
 
-The Langfuse Claude Code hook sends each turn in the background, gives up after 5 s and hides
-send errors, so a turn can be logged as sent and never arrive. On each Mac, `install.sh` adds:
+`beetrace_check.py` is a read-only check, run by launchd every 5 minutes. For every T3 Code Claude
+session idle for 30 minutes (last 7 days), the tokens in the local transcripts (main and subagents,
+deduplicated) must equal the session's total in BeeTrace (`GET /api/public/traces?sessionId=`).
+Any mismatch (missing or counted twice), a failed query, a missing key or the check crashing raises a
+macOS alert dialog, again every 6 hours until fixed or acknowledged (`--ack`). It never sends or
+changes data, so every failure stays visible.
 
-- **`beetrace_hook.py`**, a wrapper the hook router runs instead of the plugin's hook. It runs the same
-  hook, writes every upload to `~/.claude/state/beetrace/spool` before sending, deletes it only once the
-  server accepts it, waits up to 45 s for the flush, and shows a macOS notification on any failure.
-- **`beetrace_reconcile.py`**, run by launchd every 5 minutes. It resends the spool, then checks every
-  T3 Code Claude session idle for 30 minutes: tokens in the local transcripts (main and subagents) must
-  equal the session's total in BeeTrace (`GET /api/public/traces?sessionId=`) exactly. A short session
-  is replayed through the wrapper, skipping turns that already arrived (turn trace ids are
-  deterministic, span ids are kept), and checked again. Anything it can't fix (still short after a
-  replay, counted twice, can't reach BeeTrace, missing key, stuck spool, the reconciler itself
-  crashing or not running) raises an alert dialog that stays until dismissed, every 6 hours until
-  it's resolved. Status: `python3 ~/.claude/beetrace/beetrace_reconcile.py --status`; history:
-  `~/.claude/state/beetrace/alerts.log`.
-
-Install or update: run `sh scripts/claude-code/install.sh` from a T3 Code Claude session (it reads
-the t3code key from `T3_LANGFUSE_*`), or on a machine with `~/.cursor/langfuse-t3code.env`.
+Install or update: `sh scripts/claude-code/install.sh`, from a T3 Code Claude session (reads the
+t3code key from `T3_LANGFUSE_*`) or on a machine with `~/.cursor/langfuse-t3code.env`. Last result:
+`python3 ~/.claude/beetrace/beetrace_check.py --status`; history: `~/.claude/state/beetrace/alerts.log`.
 
 ## Not yet supported
 
