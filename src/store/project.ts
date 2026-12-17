@@ -126,6 +126,25 @@ function contribution(o: {
   };
 }
 
+/** The rollup contribution of an observation row as stored (needs the CONTRIBUTION_COLUMNS). */
+function storedContribution(r: Row): Contribution {
+  return contribution({
+    start_ms: Number(r.start_ms),
+    model: (r.model as string | null) ?? null,
+    type: String(r.type),
+    environment: String(r.environment),
+    level: String(r.level),
+    usage: parseJson<Record<string, number>>(r.usage, {}),
+    total_cost: Number(r.total_cost),
+    user_id: (r.user_id as string | null) ?? null,
+    session_id: (r.session_id as string | null) ?? null,
+    service_name: (r.service_name as string | null) ?? null,
+    name: String(r.name),
+  });
+}
+
+const CONTRIBUTION_COLUMNS = "start_ms, model, type, environment, level, usage, total_cost, user_id, session_id, service_name, name";
+
 function parseJson<T>(v: SqlStorageValue | undefined, fallback: T): T {
   if (typeof v !== "string") return fallback;
   try {
@@ -459,19 +478,7 @@ export class ProjectStore extends DurableObject<Env> {
 
     const trace = this.loadTrace(o.traceId, traces);
     if (existing) {
-      const old = contribution({
-        start_ms: Number(existing.start_ms),
-        model: (existing.model as string | null) ?? null,
-        type: String(existing.type),
-        environment: String(existing.environment),
-        level: String(existing.level),
-        usage: parseJson<Record<string, number>>(existing.usage, {}),
-        total_cost: Number(existing.total_cost),
-        user_id: (existing.user_id as string | null) ?? null,
-        session_id: (existing.session_id as string | null) ?? null,
-        service_name: (existing.service_name as string | null) ?? null,
-        name: String(existing.name),
-      });
+      const old = storedContribution(existing);
       this.applyContribution(old, -1);
       // A span moved to another trace (should not happen) is accounted on the new trace only.
       if (existing.trace_id === o.traceId) {
@@ -832,16 +839,63 @@ export class ProjectStore extends DurableObject<Env> {
     const key = q.groupBy === "model" || q.groupBy === "type" || q.groupBy === "environment" ? q.groupBy : "''";
     // Local midnight = UTC midnight + offset (getTimezoneOffset is UTC minus local, e.g. 300 for EST).
     const shift = q.bucket === "day" ? Math.round(Math.max(-840, Math.min(840, q.tzOffsetMin ?? 0))) * 60_000 : 0;
-    return this.sql
-      .exec(
-        `SELECT ((hour - ${shift}) / ${size}) * ${size} + ${shift} AS bucket, ${key} AS key,
-           ${ROLLUP_COLUMNS.map((c) => `SUM(${c}) AS ${c}`).join(", ")}
-         FROM rollup_hourly WHERE hour >= ? AND hour < ?
-         GROUP BY bucket, key ORDER BY bucket`,
-        q.from,
-        q.to,
-      )
-      .toArray();
+
+    // Rollups are hourly. Whole hours inside [from, to) come from them; the partial hours at either
+    // end come from the spans themselves, so "past 7 days" starts at the exact minute like Langfuse.
+    // An edge older than the hot window (spans deleted) falls back to its whole hour.
+    const hotCutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
+    const exact: [number, number][] = [];
+    let rFrom = Math.ceil(q.from / HOUR) * HOUR;
+    let rTo = Math.floor(q.to / HOUR) * HOUR;
+    if (rFrom >= rTo) {
+      if (q.from >= hotCutoff) {
+        exact.push([q.from, q.to]);
+        rFrom = rTo = 0;
+      } else {
+        rFrom = Math.floor(q.from / HOUR) * HOUR;
+        rTo = Math.ceil(q.to / HOUR) * HOUR;
+      }
+    } else {
+      if (q.from < rFrom) {
+        if (q.from >= hotCutoff) exact.push([q.from, rFrom]);
+        else rFrom -= HOUR;
+      }
+      if (rTo < q.to) {
+        if (rTo >= hotCutoff) exact.push([rTo, q.to]);
+        else rTo += HOUR;
+      }
+    }
+
+    const rows =
+      rFrom < rTo
+        ? this.sql
+            .exec(
+              `SELECT ((hour - ${shift}) / ${size}) * ${size} + ${shift} AS bucket, ${key} AS key,
+                 ${ROLLUP_COLUMNS.map((c) => `SUM(${c}) AS ${c}`).join(", ")}
+               FROM rollup_hourly WHERE hour >= ? AND hour < ?
+               GROUP BY bucket, key`,
+              rFrom,
+              rTo,
+            )
+            .toArray()
+        : [];
+    if (exact.length === 0) return rows.sort((a, b) => Number(a.bucket) - Number(b.bucket));
+
+    const merged = new Map<string, Row>(rows.map((r) => [`${r.bucket}|${r.key}`, r]));
+    for (const [from, to] of exact) {
+      for (const o of this.sql.exec(`SELECT ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms >= ? AND start_ms < ?`, from, to)) {
+        const c = storedContribution(o);
+        const bucket = Math.floor((c.hour - shift) / size) * size + shift;
+        const k = q.groupBy === "model" ? c.model : q.groupBy === "type" ? c.type : q.groupBy === "environment" ? c.environment : "";
+        const id = `${bucket}|${k}`;
+        const acc = merged.get(id) ?? (Object.fromEntries([["bucket", bucket], ["key", k], ...ROLLUP_COLUMNS.map((col) => [col, 0])]) as Row);
+        const b = c.buckets;
+        const add = [1, c.error, c.generation, b.input, b.output, b.cacheRead, b.cacheWrite, b.reasoning, b.other, c.totalTokens, c.cost];
+        ROLLUP_COLUMNS.forEach((col, i) => (acc[col] = Number(acc[col] ?? 0) + (add[i] ?? 0)));
+        merged.set(id, acc);
+      }
+    }
+    return [...merged.values()].sort((a, b) => Number(a.bucket) - Number(b.bucket));
   }
 
   async dimTop(q: { from: number; to: number; dim: string; limit?: number }): Promise<Row[]> {
