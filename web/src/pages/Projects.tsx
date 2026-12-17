@@ -74,6 +74,7 @@ export function ProjectsPage() {
               <TableHeader className="text-right">Tokens (30d)</TableHeader>
               <TableHeader className="text-right">LLM calls (30d)</TableHeader>
               <TableHeader className="text-right">Recent traces</TableHeader>
+              <TableHeader>Last active</TableHeader>
               <TableHeader>Created</TableHeader>
             </TableRow>
           </TableHead>
@@ -87,6 +88,7 @@ export function ProjectsPage() {
                   <TableCell className="text-right">{usage.isLoading ? "…" : fmtNum(u?.tokens)}</TableCell>
                   <TableCell className="text-right">{usage.isLoading ? "…" : fmtNum(u?.calls)}</TableCell>
                   <TableCell className="text-right">{fmtNum(p.stats?.traces ?? 0)}</TableCell>
+                  <TableCell className="text-zinc-500">{fmtRelative(p.last_activity_ms)}</TableCell>
                   <TableCell className="text-zinc-500">{fmtRelative(p.created_at)}</TableCell>
                 </TableRow>
               );

@@ -189,6 +189,8 @@ export interface ProjectStats {
   projectId: string | null;
   observations: number;
   oldestObservationMs: number | null;
+  /** Newest observation (or newest hourly rollup once observations have expired). */
+  lastActivityMs: number | null;
   traces: number;
   databaseBytes: number;
 }
@@ -197,6 +199,8 @@ export interface Project {
   id: string;
   name: string;
   created_at: number;
+  /** Newest trace activity; null if the project never received any. The server orders by it. */
+  last_activity_ms: number | null;
   keys: ApiKey[];
   stats: ProjectStats | null;
 }

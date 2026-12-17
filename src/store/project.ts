@@ -1042,10 +1042,19 @@ export class ProjectStore extends DurableObject<Env> {
   async stats(): Promise<Record<string, number | string | null>> {
     const obs = this.sql.exec(`SELECT COUNT(*) AS n, MIN(start_ms) AS oldest FROM observations`).one();
     const traces = this.sql.exec(`SELECT COUNT(*) AS n FROM traces`).one();
+    // Newest activity, for ordering the project list. Both lookups are index seeks (obs_start,
+    // rollup_hourly's primary key). Timestamps more than 5 minutes in the future are skipped so a
+    // client with a bad clock can't pin a project to the top. Observations expire after HOT_DAYS;
+    // the hourly rollups don't, so they answer for projects that have been quiet longer than that.
+    const ceiling = Date.now() + 5 * 60_000;
+    const newestObs = this.sql.exec(`SELECT MAX(start_ms) AS t FROM observations WHERE start_ms <= ?`, ceiling).one().t;
+    const newestHour = this.sql.exec(`SELECT MAX(hour) AS t FROM rollup_hourly WHERE hour <= ?`, ceiling).one().t;
+    const lastActivityMs = newestObs !== null ? Number(newestObs) : newestHour !== null ? Number(newestHour) : null;
     return {
       projectId: this.getMeta("project_id"),
       observations: Number(obs.n),
       oldestObservationMs: obs.oldest === null ? null : Number(obs.oldest),
+      lastActivityMs,
       traces: Number(traces.n),
       databaseBytes: this.ctx.storage.sql.databaseSize,
     };

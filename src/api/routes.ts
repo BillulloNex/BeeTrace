@@ -31,12 +31,27 @@ async function rows(p: Promise<unknown>): Promise<Row[]> {
 }
 
 async function listProjects(env: Env): Promise<{ id: string; name: string; created_at: number }[]> {
-  const { results } = await env.DB.prepare(`SELECT id, name, created_at FROM projects ORDER BY name`).all<{
+  const { results } = await env.DB.prepare(`SELECT id, name, created_at FROM projects ORDER BY name COLLATE NOCASE, name`).all<{
     id: string;
     name: string;
     created_at: number;
   }>();
   return results;
+}
+
+/**
+ * Project list order: most recent activity first; projects with no activity after those, newest
+ * created first; ties by name, ignoring case.
+ */
+export function orderProjects<T extends { name: string; created_at: number; last_activity_ms: number | null }>(
+  projects: T[],
+): T[] {
+  return [...projects].sort(
+    (a, b) =>
+      (b.last_activity_ms ?? -Infinity) - (a.last_activity_ms ?? -Infinity) ||
+      (a.last_activity_ms === null && b.last_activity_ms === null ? b.created_at - a.created_at : 0) ||
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
 }
 
 function range(q: Record<string, string | undefined>, defaultDays = 7): { from: number; to: number } {
@@ -153,9 +168,16 @@ api.get("/api/projects", async (c) => {
         .catch(() => null),
     ),
   );
-  return c.json({
-    data: projects.map((p, i) => ({ ...p, keys: keys.filter((k) => k.project_id === p.id), stats: stats[i] })),
+  const data = projects.map((p, i) => {
+    const last = (stats[i] as { lastActivityMs?: unknown } | null)?.lastActivityMs;
+    return {
+      ...p,
+      last_activity_ms: typeof last === "number" ? last : null,
+      keys: keys.filter((k) => k.project_id === p.id),
+      stats: stats[i],
+    };
   });
+  return c.json({ data: orderProjects(data) });
 });
 
 api.post("/api/projects", async (c) => {
