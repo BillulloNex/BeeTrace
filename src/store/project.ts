@@ -14,6 +14,7 @@ import type { ObservationPatch, TracePatch } from "../ingest/langfuse-batch";
 import { calculateCost, tokenBuckets, type ModelPrice } from "../pricing/prices";
 import type { Level, Observation, ObservationType } from "../types";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
+import { countTraceNames, type TraceNameCount } from "./trace-names";
 import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
@@ -911,6 +912,14 @@ export class ProjectStore extends DurableObject<Env> {
         Math.min(q.limit ?? 50, 500),
       )
       .toArray();
+  }
+
+  /**
+   * Traces that started in [from, to), and how many per trace name. Trace rows expire with the hot
+   * window and no rollup keeps trace counts, so a longer range only counts what is still stored.
+   */
+  async traceNames(q: { from: number; to: number; limit?: number }): Promise<{ total: number; data: TraceNameCount[] }> {
+    return countTraceNames((query, ...args) => this.sql.exec(query, ...args).toArray(), { from: q.from, to: q.to, limit: q.limit ?? 10 });
   }
 
   /** Models with LLM calls but no cost since `from` (no matching price, or $0 prices). */

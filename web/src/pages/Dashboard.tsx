@@ -5,6 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Text } from "../catalyst/text";
 import { StackedBars, bucketsBetween, pivotByKey, tokens, usd } from "../components/charts";
 import { useProject } from "../components/layout";
+import { TraceNamesCard } from "../components/trace-names-card";
 import { EmptyState, ErrorState, LoadingState, RangeSelect, Stat, TypeBadge, useRange } from "../components/ui";
 import { SERIES, fmtNum, fmtUsd } from "../format";
 
@@ -59,6 +60,11 @@ export function DashboardPage() {
     queryFn: () => api.top({ projectId, from: range.from, to: range.to, dim: "name", limit: 10 }),
   });
 
+  const traceNames = useQuery({
+    queryKey: ["trace-names", projectId, range.key, range.to],
+    queryFn: () => api.traceNames({ projectId, from: range.from, to: range.to, limit: 10 }),
+  });
+
   const series = byModel.data?.series ?? [];
   const totals = byModel.data?.totals;
   const buckets = bucketsBetween(range.from, range.to, range.bucket);
@@ -110,6 +116,10 @@ export function DashboardPage() {
 
       {byModel.data && totals && totals.observations > 0 ? (
         <>
+          <div className="mt-14">
+            <TraceNamesCard from={range.from} data={traceNames.data} isLoading={traceNames.isLoading} error={traceNames.error} />
+          </div>
+
           <div className="mt-14 grid gap-14 xl:grid-cols-2">
             <section>
               <Subheading>Cost by model</Subheading>

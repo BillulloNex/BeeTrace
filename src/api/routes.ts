@@ -10,11 +10,12 @@ import {
   requireAdmin,
   sha256Hex,
 } from "../auth";
-import type { Env } from "../env";
+import { intVar, type Env } from "../env";
 import { semanticSearch } from "../search/vectors";
 import { forgetCustomModels } from "../pricing/custom";
 import { defaultPattern, expandPrices, validatePattern, type SimplePrices } from "../pricing/simple";
 import { syncAnthropicUsage } from "../sync/anthropic";
+import { mergeTraceNames, type TraceNameCount } from "../store/trace-names";
 
 type App = { Bindings: Env };
 type Row = Record<string, unknown>;
@@ -395,6 +396,28 @@ api.get("/api/top", async (c) => {
     .sort((a, b) => Number(b.cost) - Number(a.cost) || Number(b.total_tokens) - Number(a.total_tokens))
     .slice(0, limit);
   return c.json({ dim, from, to, data });
+});
+
+/**
+ * Traces started in the range, and the most common trace names. Counted from stored trace rows,
+ * which expire after HOT_DAYS; `keptFromMs` says where stored traces begin, so the dashboard can
+ * say when a range reaches further back than that.
+ */
+api.get("/api/trace-names", async (c) => {
+  const q = c.req.query();
+  const { from, to } = range(q);
+  const limit = Math.min(Math.max(Number(q.limit ?? 10) || 10, 1), 100);
+  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  // Across several projects, ask each for more names so the merged top list is right.
+  const perProjectLimit = projects.length > 1 ? Math.max(limit, 100) : limit;
+  const parts = await Promise.all(
+    projects.map(
+      async (p) =>
+        (await store(c.env, p.id).traceNames({ from, to, limit: perProjectLimit })) as { total: number; data: TraceNameCount[] },
+    ),
+  );
+  const keptFromMs = Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY;
+  return c.json({ from, to, keptFromMs, ...mergeTraceNames(parts, limit) });
 });
 
 api.get("/api/traces", async (c) => {

@@ -92,6 +92,15 @@ export interface TopRow {
   last_day: number;
 }
 
+export interface TraceNameCounts {
+  from: number;
+  to: number;
+  /** Traces older than this are no longer stored, so counts can't reach back further. */
+  keptFromMs: number;
+  total: number;
+  data: { name: string; count: number }[];
+}
+
 export interface TraceRow {
   trace_id: string;
   project_id: string;
@@ -238,6 +247,8 @@ export const api = {
     request<Overview>("GET", `/api/overview${qs({ ...p, tz: new Date().getTimezoneOffset() })}`),
   top: (p: { from: number; to: number; dim: string; limit?: number; projectId?: string }) =>
     request<{ dim: string; data: TopRow[] }>("GET", `/api/top${qs(p)}`),
+  traceNames: (p: { from: number; to: number; limit?: number; projectId?: string }) =>
+    request<TraceNameCounts>("GET", `/api/trace-names${qs(p)}`),
   traces: (p: {
     projectId?: string;
     from?: number;
