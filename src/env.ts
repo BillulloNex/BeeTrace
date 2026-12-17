@@ -23,6 +23,10 @@ export interface Env {
   EMBED_MODEL?: string;
   EMBED_DIMS?: string;
 
+  /** Langfuse mirror: forward ingest requests for these public keys (comma separated) to MIRROR_BASE_URL. */
+  MIRROR_BASE_URL?: string;
+  MIRROR_PUBLIC_KEYS?: string;
+
   /** Secrets */
   ADMIN_PASSWORD?: string;
   /** Langfuse SALT, only needed to accept API keys imported from a Langfuse instance. */

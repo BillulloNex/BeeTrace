@@ -12,6 +12,7 @@ import { authenticateProject, randomToken } from "../auth";
 import type { Env } from "../env";
 import { isJsonContentType } from "../otlp/decode";
 import type { IngestMessage } from "../types";
+import { mirror } from "./mirror";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
@@ -52,6 +53,7 @@ export async function handleOtlpTraces(c: Context<{ Bindings: Env }>): Promise<R
   const now = new Date();
   const key = rawKey(projectId, now, json);
   const contentEncoding = c.req.header("content-encoding") ?? null;
+  mirror(c, "/api/public/otel/v1/traces", body, contentType, contentEncoding);
   await c.env.RAW.put(key, body, {
     httpMetadata: { contentType, contentEncoding: contentEncoding ?? undefined },
     customMetadata: { projectId },
@@ -81,6 +83,7 @@ export async function handleLangfuseIngestion(c: Context<{ Bindings: Env }>): Pr
     return c.json({ message: "invalid JSON" }, 400);
   }
   if (ids.length > 0) {
+    mirror(c, "/api/public/ingestion", text, "application/json", null);
     const now = new Date();
     const key = rawKey(projectId, now, true, ".langfuse");
     await c.env.RAW.put(key, text, { httpMetadata: { contentType: "application/json" }, customMetadata: { projectId } });

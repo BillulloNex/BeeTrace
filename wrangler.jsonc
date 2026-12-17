@@ -56,6 +56,11 @@
     "HOT_DAYS": "14",
     "VECTOR_DAYS": "30",
     "EMBED_MODEL": "@cf/google/embeddinggemma-2",
-    "EMBED_DIMS": "256"
+    "EMBED_DIMS": "256",
+    // Langfuse mirror (src/ingest/mirror.ts): these projects' clients send only to BeeTrace,
+    // so BeeTrace forwards their requests to Langfuse too. t3code (T3 Code Claude/Codex/Pi)
+    // and antigravity. Never list a key whose client also sends to Langfuse directly.
+    "MIRROR_BASE_URL": "https://fuse.beenex.cloud",
+    "MIRROR_PUBLIC_KEYS": "pk-lf-7f37c507-bf3c-4021-9c5e-46c2f990d6e0,pk-lf-a52bbe12-f8d5-4554-af67-8b3421f605ed"
   }
 }

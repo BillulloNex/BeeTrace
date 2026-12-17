@@ -42,7 +42,7 @@ interface CachedKey {
 const keyCache = new Map<string, CachedKey | null>();
 const KEY_TTL_MS = 60_000;
 
-function parseBasic(header: string | undefined): { publicKey: string; secretKey: string } | null {
+export function parseBasic(header: string | undefined): { publicKey: string; secretKey: string } | null {
   if (!header) return null;
   const [scheme, value] = header.split(" ", 2);
   if (!scheme || !value) return null;
