@@ -76,6 +76,45 @@ api.get("/api/public/projects", async (c) => {
   return c.json({ data: row ? [{ id: row.id, name: row.name, metadata: {} }] : [] });
 });
 
+/**
+ * Langfuse-style trace list for the key's own project, so clients can check what arrived
+ * (scripts/claude-code/beetrace_reconcile.py compares it with Claude Code transcripts).
+ * Filters: sessionId, userId, name, fromTimestamp/toTimestamp (ISO). Newest first, at most 500.
+ */
+api.get("/api/public/traces", async (c) => {
+  const projectId = await authenticateProject(c.env, c.req.header("authorization"));
+  if (!projectId) return c.json({ message: "Invalid credentials" }, 401);
+  const q = c.req.query();
+  const time = (v: string | undefined) => {
+    if (!v) return undefined;
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) ? ms : NaN;
+  };
+  const from = time(q.fromTimestamp);
+  const to = time(q.toTimestamp);
+  if (Number.isNaN(from) || Number.isNaN(to)) return c.json({ message: "fromTimestamp/toTimestamp must be ISO 8601" }, 400);
+  const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 500);
+  const data = await rows(
+    store(c.env, projectId).listTraces({ from, to, limit, sessionId: q.sessionId, userId: q.userId, name: q.name }),
+  );
+  return c.json({
+    data: data.map((t) => ({
+      id: t.trace_id,
+      name: t.name,
+      timestamp: new Date(Number(t.start_ms)).toISOString(),
+      sessionId: t.session_id,
+      userId: t.user_id,
+      environment: t.environment,
+      totalTokens: Number(t.total_tokens),
+      totalCost: Number(t.total_cost),
+      observationCount: Number(t.observation_count),
+      generationCount: Number(t.generation_count),
+      errorCount: Number(t.error_count),
+    })),
+    meta: { limit, count: data.length },
+  });
+});
+
 // ------------------------------------------------------------------ auth
 
 api.post("/api/auth/login", async (c) => {
