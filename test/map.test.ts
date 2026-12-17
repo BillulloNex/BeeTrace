@@ -101,6 +101,42 @@ describe("GenAI semantic conventions and other SDKs", () => {
     expect(JSON.parse(o.input!)).toEqual([{ role: "user", content: "hello" }]);
   });
 
+  it("stores cached and reasoning tokens once when GenAI usage counts them inside input/output", () => {
+    // Mastra's OTel exporter (Gemini via Vertex): input includes the cache read, output includes thinking.
+    const o = mapSpan(
+      span({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "gemini-3.8-flash",
+        "gen_ai.usage.input_tokens": 3000,
+        "gen_ai.usage.cache_read.input_tokens": 2000,
+        "gen_ai.usage.output_tokens": 158,
+        "gen_ai.usage.reasoning.output_tokens": 153,
+      }),
+      {},
+      scope,
+      ctx,
+    )!;
+    expect(o.usage).toEqual({ input: 1000, output: 5, cache_read_input_tokens: 2000, output_reasoning_tokens: 153 });
+    expect(o.totalTokens).toBe(3158);
+  });
+
+  it("keeps input as is when the AI SDK reports Anthropic's cache-exclusive input", () => {
+    const o = mapSpan(
+      span({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "claude-sonnet-5-5",
+        "gen_ai.usage.input_tokens": 7,
+        "gen_ai.usage.output_tokens": 445,
+        "ai.usage.cachedInputTokens": 16399,
+        "ai.response.providerMetadata": JSON.stringify({ anthropic: { usage: { input_tokens: 7, cache_read_input_tokens: 16399 } } }),
+      }),
+      {},
+      scope,
+      ctx,
+    )!;
+    expect(o.usage).toEqual({ input: 7, output: 445, cache_read_input_tokens: 16399 });
+  });
+
   it("rebuilds OpenLLMetry indexed prompts", () => {
     const o = mapSpan(
       span({

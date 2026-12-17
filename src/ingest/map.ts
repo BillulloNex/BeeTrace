@@ -273,19 +273,42 @@ function extractUsage(attrs: Attributes): Record<string, number> {
   set("cache_creation_input_tokens", [
     "gen_ai.usage.cache_creation_input_tokens",
     "gen_ai.usage.cache_creation.input_tokens",
+    "gen_ai.usage.cache_write.input_tokens",
     "llm.token_count.prompt_details.cache_write",
     "cache_creation_tokens",
     "cache_creation_input_tokens",
   ]);
   set("output_reasoning_tokens", [
+    "gen_ai.usage.reasoning.output_tokens",
     "gen_ai.usage.reasoning_tokens",
     "gen_ai.usage.output_tokens_details.reasoning_tokens",
     "llm.token_count.completion_details.reasoning",
     "ai.usage.reasoningTokens",
   ]);
+  // These conventions count cache reads/writes inside input and reasoning inside output (OTel GenAI:
+  // "input_tokens SHOULD include cached tokens"). Store the parts once each, like Langfuse does, so
+  // totals don't count cached or reasoning tokens twice. Exception (also Langfuse's): the AI SDK with
+  // Anthropic reports Anthropic's own input_tokens, which already leaves the cache out.
+  if (usage.input !== undefined && !inputExcludesCache(attrs, usage.input)) {
+    usage.input = Math.max(usage.input - (usage.cache_read_input_tokens ?? 0) - (usage.cache_creation_input_tokens ?? 0), 0);
+  }
+  if (usage.output !== undefined && usage.output_reasoning_tokens !== undefined) {
+    usage.output = Math.max(usage.output - usage.output_reasoning_tokens, 0);
+  }
   const total = num(first(attrs, ["gen_ai.usage.total_tokens", "llm.token_count.total", "ai.usage.tokens"]));
   if (total !== null && Object.keys(usage).length === 0) usage.total = total;
   return usage;
+}
+
+function inputExcludesCache(attrs: Attributes, input: number): boolean {
+  const raw = attrs["ai.response.providerMetadata"];
+  if (typeof raw !== "string") return false;
+  try {
+    const anthropic = (JSON.parse(raw) as { anthropic?: { usage?: { input_tokens?: unknown } } }).anthropic;
+    return anthropic?.usage?.input_tokens === input;
+  } catch {
+    return false;
+  }
 }
 
 function extractProvidedCost(attrs: Attributes): Record<string, number> | null {
