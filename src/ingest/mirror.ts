@@ -44,6 +44,10 @@ export function mirror(
     "user-agent": "BeeTrace-mirror/1",
   };
   if (contentEncoding) headers["content-encoding"] = contentEncoding;
+  // Langfuse's own headers (x-langfuse-ingestion-version, x-langfuse-sdk-*) change how it ingests.
+  c.req.raw.headers.forEach((value, name) => {
+    if (name.toLowerCase().startsWith("x-langfuse-")) headers[name.toLowerCase()] = value;
+  });
   const task = fetch(target, { method: "POST", headers, body })
     .then(async (res) => {
       if (!res.ok) console.error(`mirror ${target} -> HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);

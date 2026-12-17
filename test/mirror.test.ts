@@ -12,7 +12,12 @@ function ctx(authorization: string, e: Env = env) {
   const waits: Promise<unknown>[] = [];
   const c = {
     env: e,
-    req: { header: (name: string) => (name === "authorization" ? authorization : undefined) },
+    req: {
+      header: (name: string) => (name === "authorization" ? authorization : undefined),
+      raw: new Request("https://trace.example/x", {
+        headers: { authorization, "x-langfuse-ingestion-version": "4", "x-other": "no" },
+      }),
+    },
     executionCtx: { waitUntil: (p: Promise<unknown>) => waits.push(p) },
   };
   return { c: c as never, waits };
@@ -43,6 +48,8 @@ describe("Langfuse mirror", () => {
     expect(h.authorization).toBe(auth);
     expect(h["content-type"]).toBe("application/x-protobuf");
     expect(h["content-encoding"]).toBe("gzip");
+    expect(h["x-langfuse-ingestion-version"]).toBe("4");
+    expect(h["x-other"]).toBeUndefined();
     expect(calls[0]!.init.body).toBe(body);
   });
 
