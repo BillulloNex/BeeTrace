@@ -91,7 +91,7 @@ export function DashboardPage() {
 
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <Heading>{project?.name ?? "Dashboard"}</Heading>
         <div className="min-w-0 max-w-full">
           <RangePicker range={range} />
@@ -100,7 +100,7 @@ export function DashboardPage() {
 
       {byModel.error ? <ErrorState error={byModel.error} /> : null}
 
-      <div className="mt-8 grid gap-8 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Stat title="Total cost" value={totals ? fmtUsd(totals.cost) : "…"} />
         <Stat title="Total tokens" value={totals ? fmtNum(totals.total_tokens) : "…"} />
         <Stat title="LLM calls" value={totals ? fmtNum(totals.generations) : "…"} />
@@ -120,32 +120,32 @@ export function DashboardPage() {
 
       {byModel.data && totals && totals.observations > 0 ? (
         <>
-          <div className="mt-14">
+          <div className="mt-8">
             <TraceNamesCard from={range.from} data={traceNames.data} isLoading={traceNames.isLoading} error={traceNames.error} />
           </div>
 
           {coarser ? (
-            <Text className="mt-10">
+            <Text className="mt-8">
               Per-minute detail only exists while spans are kept (14 days by default), so this range is charted and counted by whole hours.
             </Text>
           ) : null}
-          <div className={coarser ? "mt-6 grid gap-14 xl:grid-cols-2" : "mt-14 grid gap-14 xl:grid-cols-2"}>
-            <section>
+          <div className={coarser ? "mt-4 grid gap-4 xl:grid-cols-2" : "mt-8 grid gap-4 xl:grid-cols-2"}>
+            <section className="rounded-xl bg-card p-4 shadow-raised">
               <Subheading>Cost by model</Subheading>
-              <div className="mt-4">
+              <div className="mt-3">
                 <StackedBars data={costChart} bucket={bucket} format={usd} />
               </div>
             </section>
-            <section>
+            <section className="rounded-xl bg-card p-4 shadow-raised">
               <Subheading>Tokens by type</Subheading>
-              <div className="mt-4">
+              <div className="mt-3">
                 <StackedBars data={tokenChart} bucket={bucket} format={tokens} />
               </div>
             </section>
           </div>
 
-          <Subheading className="mt-14">Model usage</Subheading>
-          <Table dense className="mt-4 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+          <Subheading className="mt-8">Model usage</Subheading>
+          <Table dense className="mt-4">
             <TableHead>
               <TableRow>
                 <TableHeader>Model</TableHeader>
@@ -172,7 +172,7 @@ export function DashboardPage() {
             </TableBody>
           </Table>
 
-          <div className="mt-14 grid gap-14 xl:grid-cols-2">
+          <div className="mt-8 grid gap-4 xl:grid-cols-2">
             <section>
               <Subheading>Top users</Subheading>
               {users.data && users.data.data.length === 0 ? <Text className="mt-4">No user ids reported.</Text> : null}

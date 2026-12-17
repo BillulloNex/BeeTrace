@@ -13,7 +13,7 @@ export function TraceNamesCard({ from, data, isLoading, error }: { from: number;
   const truncated = data && from < data.keptFromMs - 60_000;
   const keptDays = data ? Math.round((data.to - data.keptFromMs) / DAY) : 0;
   return (
-    <section>
+    <section className="rounded-xl bg-card p-4 shadow-raised">
       <Subheading>Traces</Subheading>
       {error ? <ErrorState error={error} /> : null}
       {isLoading ? <LoadingState /> : null}
@@ -24,19 +24,19 @@ export function TraceNamesCard({ from, data, isLoading, error }: { from: number;
       ) : null}
       {data && data.total > 0 ? (
         <>
-          <div className="mt-4 text-3xl/8 font-semibold tabular-nums sm:text-2xl/8">{fmtNum(data.total)}</div>
+          <div className="mt-3 text-stat tabular-nums text-foreground">{fmtNum(data.total)}</div>
           <Text>Total traces tracked</Text>
-          <ul className="mt-6 max-w-3xl space-y-1.5">
+          <ul className="mt-4 max-w-3xl space-y-1">
             {data.data.map((d) => (
               <li key={d.name} className="flex items-center gap-3" title={`${d.name}: ${d.count.toLocaleString()}`}>
-                <span className="w-12 shrink-0 text-right text-sm/6 font-medium tabular-nums">{fmtNum(d.count)}</span>
+                <span className="w-12 shrink-0 text-right font-mono text-body-sm tabular-nums text-muted-foreground">{fmtNum(d.count)}</span>
                 <div className="relative min-w-0 flex-1">
                   <div
                     aria-hidden
-                    className="absolute inset-y-0 left-0 rounded-md opacity-20 dark:opacity-30"
+                    className="absolute inset-y-0 left-0 rounded-md opacity-25"
                     style={{ width: `${Math.max(1, (d.count / max) * 100)}%`, backgroundColor: SERIES[0] }}
                   />
-                  <div className="relative truncate px-2 text-sm/8">{d.name}</div>
+                  <div className="relative truncate px-2 text-body-sm leading-7 text-foreground">{d.name}</div>
                 </div>
               </li>
             ))}

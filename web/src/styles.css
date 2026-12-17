@@ -1,39 +1,386 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
-  --font-sans--font-feature-settings: "cv11";
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+/*
+ * BeeTrace's look follows Mastra Studio's design system (mastra-ai/mastra, packages/playground-ui):
+ * neutral achromatic ramps, a darker sidebar around a rounded main frame, alpha "fill" and "border"
+ * ladders that read the same in both themes, Mona Sans + Commit Mono, and named text roles.
+ * Dark values apply when the OS asks for dark; light is the base.
+ */
+
+/* ------------------------------------------------------------------ fonts (SIL OFL, see ./fonts) */
+
+@font-face {
+  font-family: "Mona Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("./fonts/mona-sans-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Commit Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("./fonts/commit-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Commit Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url("./fonts/commit-mono-latin-700-normal.woff2") format("woff2");
 }
 
-/* Categorical chart slots (fixed order) and chart inks, light and dark. */
+/* ------------------------------------------------------------------ raw ramps + semantic roles */
+
 :root {
-  --series-1: #257de0;
-  --series-2: #f47230;
-  --series-3: #00b894;
-  --series-4: #f2a600;
-  --series-5: #ee7fac;
-  --series-6: #008a17;
-  --series-7: #6a4ce2;
-  --series-8: #9e9e9e;
-  --chart-grid: #e4e4e7;
-  --chart-axis: #71717a;
+  color-scheme: light;
+
+  /* Achromatic ramps (light) */
+  --background-1: oklch(0.9521 0 0);
+  --background-2: oklch(0.9821 0 0);
+  --background-3: oklch(1 0 0);
+  --gray-1: oklch(0.9431 0 0);
+  --gray-7: oklch(0.5521 0 0);
+  --gray-8: oklch(0.4568 0 0);
+  --gray-10: oklch(0.2264 0 0);
+
+  /* Every fill and boundary is an alpha of this one tint: shade on light, light on dark. */
+  --fill-tint: 22.64%;
+  --fill-subtle: oklch(var(--fill-tint) 0 0 / 4%);
+  --fill: oklch(var(--fill-tint) 0 0 / 6%);
+  --fill-hover: oklch(var(--fill-tint) 0 0 / 6%);
+  --fill-active: oklch(var(--fill-tint) 0 0 / 8%);
+  --fill-strong: oklch(var(--fill-tint) 0 0 / 16%);
+  --fill-inverse: oklch(0.2891 0 0);
+  --fill-inverse-hover: oklch(0.36 0 0);
+  --fill-inverse-active: oklch(0.41 0 0);
+  --border: oklch(var(--fill-tint) 0 0 / 8%);
+  --separator: oklch(var(--fill-tint) 0 0 / 6%);
+  --border-strong: oklch(var(--fill-tint) 0 0 / 19%);
+  --border-hover: oklch(var(--fill-tint) 0 0 / 25%);
+  --border-focus: oklch(var(--fill-tint) 0 0 / 50%);
+  --surface-rim: oklch(var(--fill-tint) 0 0 / 8%);
+  --overlay-rim: oklch(var(--fill-tint) 0 0 / 12%);
+  --inset-rim: oklch(0% 0 0deg / 8%);
+  --field-rim: oklch(var(--fill-tint) 0 0 / 9%);
+  --scrim: oklch(20.8% 0 0deg / 45%);
+  --elevation-raised: 0 1px 2px oklch(0% 0 0deg / 4%);
+  --elevation-overlay: 0 6px 18px oklch(0% 0 0deg / 2%), 0 3px 9px oklch(0% 0 0deg / 4%), 0 1px 1px oklch(0% 0 0deg / 4%);
+  --elevation-dialog: 0 1px 2px oklch(0% 0 0deg / 4%), 0 8px 24px oklch(0% 0 0deg / 6%), 0 24px 64px oklch(0% 0 0deg / 12%);
+
+  --background: var(--background-2);
+  --sidebar: var(--background-1);
+  --card: var(--background-3);
+  --nested: oklch(var(--fill-tint) 0 0 / 2.5%);
+  /* Rows of a table, on the card that frames them. */
+  --row: var(--background-2);
+  --field: var(--card);
+  --field-hover: var(--fill-subtle);
+  --foreground: var(--gray-10);
+  --muted-foreground: var(--gray-8);
+  --subtle-foreground: var(--gray-7);
+  --placeholder: var(--gray-7);
+  --icon: color-mix(in srgb, var(--foreground) 80%, transparent);
+  --muted-icon: color-mix(in srgb, var(--foreground) 66%, transparent);
+
+  /* Status */
+  --red-400: oklch(0.7 0.18 24);
+  --red-500: oklch(0.6301 0.2302 23.67);
+  --red-600: oklch(0.56 0.22 24);
+  --red-700: oklch(0.48 0.19 24);
+  --amber-500: oklch(0.7718 0.1633 69.71);
+  --green-400: oklch(0.7496 0.1623 154.54);
+  --blue-600: oklch(0.5435 0.1768 255.46);
+  --destructive-subtle: color-mix(in oklab, var(--red-500) 10%, var(--card));
+  --destructive-edge: color-mix(in oklab, var(--red-500) 32%, var(--card));
+  --destructive-indicator: var(--red-500);
+  --destructive-foreground: var(--red-600);
+  --warning-subtle: color-mix(in oklab, var(--amber-500) 10%, var(--card));
+  --warning-edge: color-mix(in oklab, oklch(0.6665 0.1473 64.4) 32%, var(--card));
+  --warning-indicator: oklch(0.6665 0.1473 64.4);
+  --warning-foreground: oklch(0.5 0.12 54);
+  --success-indicator: oklch(0.47 0.129 150);
+  --info-subtle: color-mix(in oklab, var(--blue-600) 8%, var(--card));
+  --info-foreground: oklch(0.47 0.18 260);
+  --fill-destructive: var(--red-600);
+  --fill-destructive-hover: var(--red-700);
+
+  /* Badge hue: one lightness and chroma per theme so no tone shouts. */
+  --badge-l: 0.5;
+  --badge-c: 0.14;
+  --badge-bg-alpha: 12%;
+
+  /* Chart series: one hue per series at one lightness (Mastra's --chart-series-*). */
+  --series-l: 0.62;
+  --series-c: 0.15;
+  --series-1: oklch(var(--series-l) var(--series-c) 248);
+  --series-2: oklch(var(--series-l) var(--series-c) 50);
+  --series-3: oklch(var(--series-l) var(--series-c) 152);
+  --series-4: oklch(calc(var(--series-l) + 0.06) var(--series-c) 82);
+  --series-5: oklch(var(--series-l) var(--series-c) 330);
+  --series-6: oklch(var(--series-l) var(--series-c) 182);
+  --series-7: oklch(var(--series-l) var(--series-c) 302);
+  --series-8: oklch(0.72 0 0);
+  --span-model: oklch(0.55 0.15 320);
+  --chart-grid: var(--separator);
+  --chart-axis: var(--subtle-foreground);
 }
+
 @media (prefers-color-scheme: dark) {
   :root {
-    --series-1: #338ced;
-    --series-2: #e76624;
-    --series-3: #00a888;
-    --series-4: #d28e05;
-    --series-5: #e24d8b;
-    --series-6: #0aac23;
-    --series-7: #9887ef;
-    --series-8: #8a8a8a;
-    --chart-grid: #27272a;
-    --chart-axis: #a1a1aa;
+    color-scheme: dark;
+
+    --background-1: oklch(0.173 0 0);
+    --background-2: oklch(0.1913 0 0);
+    --background-3: oklch(0.2393 0 0);
+    --gray-1: oklch(0.2931 0 0);
+    --gray-7: oklch(0.7187 0 0);
+    --gray-8: oklch(0.7984 0 0);
+    --gray-10: oklch(0.9702 0 0);
+
+    --fill-tint: 97.02%;
+    --fill-subtle: oklch(var(--fill-tint) 0 0 / 8%);
+    --fill: oklch(var(--fill-tint) 0 0 / 8%);
+    --fill-hover: oklch(var(--fill-tint) 0 0 / 8%);
+    --fill-active: oklch(var(--fill-tint) 0 0 / 8%);
+    --fill-strong: oklch(var(--fill-tint) 0 0 / 20%);
+    --fill-inverse: var(--foreground);
+    --fill-inverse-hover: color-mix(in srgb, var(--foreground) 75%, var(--background));
+    --fill-inverse-active: color-mix(in srgb, var(--foreground) 60%, var(--background));
+    --border-focus: oklch(var(--fill-tint) 0 0 / 40%);
+    --inset-rim: oklch(100% 0 0deg / 7%);
+    --field-rim: oklch(var(--fill-tint) 0 0 / 8%);
+    --scrim: oklch(0% 0 0deg / 75%);
+    --elevation-raised: 0 0 #0000;
+    --elevation-overlay: 0 3px 8px oklch(0% 0 0deg / 12%), 0 2px 5px oklch(0% 0 0deg / 12%), 0 1px 1px oklch(0% 0 0deg / 12%);
+    --elevation-dialog: var(--elevation-overlay);
+
+    --nested: oklch(var(--fill-tint) 0 0 / 6%);
+    --row: color-mix(in oklab, var(--background-2) 75%, var(--background-3));
+    --field: color-mix(in srgb, oklch(var(--fill-tint) 0 0) 3%, var(--card));
+
+    --destructive-edge: color-mix(in oklab, var(--red-600) 32%, var(--card));
+    --destructive-indicator: var(--red-400);
+    --destructive-foreground: var(--red-400);
+    --warning-indicator: var(--amber-500);
+    --warning-foreground: var(--amber-500);
+    --success-indicator: var(--green-400);
+    --info-foreground: oklch(0.7433 0.134 255.93);
+
+    --badge-l: 0.76;
+    --badge-c: 0.13;
+    --badge-bg-alpha: 14%;
+
+    --series-l: 0.76;
+    --series-c: 0.13;
+    --series-8: oklch(0.6 0 0);
+    --span-model: oklch(0.75 0.15 320);
   }
 }
 
-body {
-  font-variant-numeric: tabular-nums;
+/* ------------------------------------------------------------------ Tailwind theme */
+
+@theme {
+  --font-display: "Mona Sans Variable", system-ui, ui-sans-serif, sans-serif;
+  --font-sans: var(--font-display);
+  --font-mono: "Commit Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Two weights carry the UI: regular for anything read, medium for anything that labels. */
+  --font-weight-normal: 465;
+  --font-weight-medium: 515;
+  --font-weight-semibold: 560;
+
+  /* Text roles: size, line height and weight together. */
+  --text-display: 1.375rem;
+  --text-display--line-height: 1.75rem;
+  --text-display--font-weight: 515;
+  --text-display--letter-spacing: -0.01em;
+  --text-title: 1.125rem;
+  --text-title--line-height: 1.5rem;
+  --text-title--font-weight: 515;
+  --text-heading: 1rem;
+  --text-heading--line-height: 1.5rem;
+  --text-heading--font-weight: 515;
+  --text-subheading: 0.875rem;
+  --text-subheading--line-height: 1.25rem;
+  --text-subheading--font-weight: 515;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-body--font-weight: 465;
+  --text-body-sm: 0.8125rem;
+  --text-body-sm--line-height: 1.25rem;
+  --text-body-sm--font-weight: 465;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.25rem;
+  --text-label--font-weight: 515;
+  --text-menu: 0.8125rem;
+  --text-menu--line-height: 1.25rem;
+  --text-menu--font-weight: 465;
+  --text-menu--letter-spacing: -0.01em;
+  --text-column: 0.75rem;
+  --text-column--line-height: 1rem;
+  --text-column--font-weight: 515;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+  --text-caption--font-weight: 465;
+  --text-meta: 0.625rem;
+  --text-meta--line-height: 160%;
+  --text-meta--font-weight: 515;
+  --text-meta--letter-spacing: 0.02em;
+  --text-stat: 1.5rem;
+  --text-stat--line-height: 1.75rem;
+  --text-stat--font-weight: 515;
+  --text-stat--letter-spacing: -0.02em;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-frame: 1.5rem;
+
+  --spacing-control-sm: 1.75rem;
+  --spacing-control-md: 1.875rem;
+  --spacing-control-lg: 2rem;
+  --spacing-header: 40px;
+  --spacing-table-header: 28px;
+  --spacing-table-row: 40px;
+  --spacing-table-row-sm: 32px;
+  --spacing-sidebar: 232px;
+
+  --breakpoint-3xl: 1700px;
+
+  --ease-out-custom: cubic-bezier(0.33, 1, 0.68, 1);
+
+  /* Neutral zinc: any stock zinc utility lands on the same achromatic ramp as the roles. */
+  --color-zinc-50: oklch(0.985 0 0);
+  --color-zinc-100: oklch(0.967 0 0);
+  --color-zinc-200: oklch(0.92 0 0);
+  --color-zinc-300: oklch(0.871 0 0);
+  --color-zinc-400: oklch(0.705 0 0);
+  --color-zinc-500: oklch(0.552 0 0);
+  --color-zinc-600: oklch(0.442 0 0);
+  --color-zinc-700: oklch(0.37 0 0);
+  --color-zinc-800: oklch(0.274 0 0);
+  --color-zinc-900: oklch(0.21 0 0);
+  --color-zinc-950: oklch(0.141 0 0);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-sidebar: var(--sidebar);
+  --color-card: var(--card);
+  --color-nested: var(--nested);
+  --color-row: var(--row);
+  --color-field: var(--field);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-placeholder: var(--placeholder);
+  --color-icon: var(--icon);
+  --color-muted-icon: var(--muted-icon);
+  --color-fill-subtle: var(--fill-subtle);
+  --color-fill: var(--fill);
+  --color-fill-hover: var(--fill-hover);
+  --color-fill-active: var(--fill-active);
+  --color-fill-strong: var(--fill-strong);
+  --color-fill-inverse: var(--fill-inverse);
+  --color-fill-inverse-hover: var(--fill-inverse-hover);
+  --color-fill-inverse-active: var(--fill-inverse-active);
+  --color-fill-destructive: var(--fill-destructive);
+  --color-fill-destructive-hover: var(--fill-destructive-hover);
+  --color-border: var(--border);
+  --color-separator: var(--separator);
+  --color-border-strong: var(--border-strong);
+  --color-border-hover: var(--border-hover);
+  --color-border-focus: var(--border-focus);
+  --color-surface-rim: var(--surface-rim);
+  --color-scrim: var(--scrim);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-destructive-edge: var(--destructive-edge);
+  --color-destructive-indicator: var(--destructive-indicator);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-edge: var(--warning-edge);
+  --color-warning-indicator: var(--warning-indicator);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-success-indicator: var(--success-indicator);
+  --color-info-subtle: var(--info-subtle);
+  --color-info-foreground: var(--info-foreground);
+}
+
+/* ------------------------------------------------------------------ surfaces */
+
+/* A surface in the flow: card fill, inset 1px rim, a whisper of drop in light. */
+@utility shadow-raised {
+  box-shadow:
+    inset 0 0 0 1px var(--surface-rim),
+    var(--elevation-raised);
+}
+
+/* A field: its own rim, which focus repaints. */
+@utility shadow-input {
+  box-shadow:
+    inset 0 0 0 1px var(--field-rim),
+    inset 0 0 0 9999px var(--surface-tint, transparent);
+}
+
+/* A detached surface: menus, popovers, tooltips, dialogs. */
+@utility shadow-overlay {
+  box-shadow:
+    inset 0 0 0 1px var(--overlay-rim),
+    var(--elevation-overlay);
+}
+
+@utility shadow-dialog {
+  box-shadow:
+    inset 0 0 0 1px var(--overlay-rim),
+    var(--elevation-dialog);
+}
+
+@utility shadow-inset {
+  box-shadow: inset 0 0 0 1px var(--inset-rim);
+}
+
+/* Hover/press wash layered over a surface's own fill. */
+@utility state-layer {
+  &:hover,
+  &:focus-visible {
+    background-image: linear-gradient(var(--fill-subtle), var(--fill-subtle));
+  }
+  &:active {
+    background-image: linear-gradient(var(--fill), var(--fill));
+  }
+}
+
+/* ------------------------------------------------------------------ base */
+
+@layer base {
+  html {
+    background-color: var(--sidebar);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-variant-ligatures: no-common-ligatures;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scrollbar-color: var(--fill-strong) transparent;
+    scrollbar-width: thin;
+  }
+
+  body {
+    background-color: var(--sidebar);
+    font-variant-numeric: tabular-nums;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp,
+  .font-mono {
+    font-size-adjust: ex-height 0.508;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--series-1) 30%, transparent);
+  }
 }

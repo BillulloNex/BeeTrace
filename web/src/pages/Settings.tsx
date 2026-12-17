@@ -1,4 +1,4 @@
-import { PlusIcon } from "@heroicons/react/16/solid";
+import { Plus } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type ApiKey, type NewKeys } from "../api";
@@ -49,7 +49,7 @@ export function SettingsPage() {
     <>
       <Heading>Settings</Heading>
 
-      <section className="mt-10 grid gap-x-8 gap-y-6 sm:grid-cols-2">
+      <section className="mt-8 grid gap-x-8 gap-y-6 sm:grid-cols-2">
         <div className="space-y-1">
           <Subheading>Project name</Subheading>
           <Text>Shown in the project switcher and on the projects page.</Text>
@@ -68,16 +68,16 @@ export function SettingsPage() {
         </form>
       </section>
 
-      <Divider className="my-10" soft />
+      <Divider className="my-8" soft />
 
       <section>
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <Subheading>API keys</Subheading>
             <Text>Clients authenticate with HTTP Basic auth: public key as the user, secret key as the password.</Text>
           </div>
           <Button onClick={() => createKey.mutate()} disabled={createKey.isPending}>
-            <PlusIcon />
+            <Plus />
             Create new API key
           </Button>
         </div>
@@ -97,7 +97,7 @@ export function SettingsPage() {
               <TableRow key={k.public_key}>
                 <TableCell className="font-mono text-xs">{k.public_key}</TableCell>
                 <TableCell>{k.hash_scheme === "langfuse" ? <Badge color="blue">Imported from Langfuse</Badge> : <Badge>BeeTrace</Badge>}</TableCell>
-                <TableCell className="text-zinc-500">{fmtRelative(k.created_at)}</TableCell>
+                <TableCell className="text-muted-foreground">{fmtRelative(k.created_at)}</TableCell>
                 <TableCell className="text-right">
                   <Button plain onClick={() => setRevoking(k)}>
                     Revoke
@@ -109,11 +109,11 @@ export function SettingsPage() {
         </Table>
       </section>
 
-      <Divider className="my-10" soft />
+      <Divider className="my-8" soft />
 
       <ModelPrices projectId={projectId} />
 
-      <Divider className="my-10" soft />
+      <Divider className="my-8" soft />
 
       <section className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
         <div className="space-y-1">
@@ -137,7 +137,7 @@ export function SettingsPage() {
         </DescriptionList>
       </section>
 
-      <Divider className="my-10" soft />
+      <Divider className="my-8" soft />
 
       <section className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
         <div className="space-y-1">

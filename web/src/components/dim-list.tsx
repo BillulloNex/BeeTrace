@@ -33,7 +33,7 @@ export function DimList({
   const rows = (q.data?.data ?? []).slice().sort((a, b) => b.last_day - a.last_day || b.cost - a.cost);
   if (rows.length === 0) return <EmptyState title={`No ${title.toLowerCase()} in this time range`}>{emptyHint}</EmptyState>;
   return (
-    <Table dense className="mt-4 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+    <Table dense className="mt-4">
       <TableHead>
         <TableRow>
           <TableHeader>{dim === "session" ? "Session" : "User"}</TableHeader>
@@ -48,7 +48,7 @@ export function DimList({
         {rows.map((r) => (
           <TableRow key={r.value} href={hrefFor(r.value)} title={r.value}>
             <TableCell className="max-w-80 truncate font-medium">{r.value}</TableCell>
-            <TableCell className="whitespace-nowrap text-zinc-500">
+            <TableCell className="whitespace-nowrap text-muted-foreground">
               {r.first_day === r.last_day ? dayLabel(r.last_day) : `${dayLabel(r.first_day)} – ${dayLabel(r.last_day)}`}
             </TableCell>
             <TableCell className="text-right">{fmtNum(r.generations)}</TableCell>

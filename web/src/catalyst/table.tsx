@@ -5,6 +5,10 @@ import type React from 'react'
 import { createContext, useContext, useState } from 'react'
 import { Link } from './link'
 
+// Mastra's inset table: a raised card (rounded-xl, p-1) holding a header row on the card and body rows on a
+// slightly recessed row fill, separated by hairlines. `bleed` and `--gutter` from Catalyst are accepted but the
+// table always sits inside its own card now.
+
 const TableContext = createContext<{ bleed: boolean; dense: boolean; grid: boolean; striped: boolean }>({
   bleed: false,
   dense: false,
@@ -23,11 +27,11 @@ export function Table({
 }: { bleed?: boolean; dense?: boolean; grid?: boolean; striped?: boolean } & React.ComponentPropsWithoutRef<'div'>) {
   return (
     <TableContext.Provider value={{ bleed, dense, grid, striped } as React.ContextType<typeof TableContext>}>
-      <div className="flow-root">
-        <div {...props} className={clsx(className, '-mx-(--gutter) overflow-x-auto whitespace-nowrap')}>
-          <div className={clsx('inline-block min-w-full align-middle', !bleed && 'sm:px-(--gutter)')}>
-            <table className="min-w-full text-left text-sm/6 text-zinc-950 dark:text-white">{children}</table>
-          </div>
+      <div {...props} className={clsx(className, 'rounded-xl bg-card p-1 shadow-raised')}>
+        <div className="overflow-x-auto rounded-lg whitespace-nowrap">
+          <table className="w-full border-separate border-spacing-0 text-left text-body-sm text-foreground tabular-nums">
+            {children}
+          </table>
         </div>
       </div>
     </TableContext.Provider>
@@ -35,11 +39,21 @@ export function Table({
 }
 
 export function TableHead({ className, ...props }: React.ComponentPropsWithoutRef<'thead'>) {
-  return <thead {...props} className={clsx(className, 'text-zinc-500 dark:text-zinc-400')} />
+  return <thead {...props} className={clsx(className, 'text-muted-foreground')} />
 }
 
-export function TableBody(props: React.ComponentPropsWithoutRef<'tbody'>) {
-  return <tbody {...props} />
+export function TableBody({ className, ...props }: React.ComponentPropsWithoutRef<'tbody'>) {
+  return (
+    <tbody
+      {...props}
+      className={clsx(
+        className,
+        '[&>tr+tr>td]:border-t [&>tr+tr>td]:border-separator',
+        '[&>tr:first-child>td:first-child]:rounded-tl-lg [&>tr:first-child>td:last-child]:rounded-tr-lg',
+        '[&>tr:last-child>td:first-child]:rounded-bl-lg [&>tr:last-child>td:last-child]:rounded-br-lg'
+      )}
+    />
+  )
 }
 
 const TableRowContext = createContext<{ href?: string; target?: string; title?: string }>({
@@ -63,11 +77,11 @@ export function TableRow({
         {...props}
         className={clsx(
           className,
+          'group/row',
           href &&
-            'has-[[data-row-link][data-focus]]:outline-2 has-[[data-row-link][data-focus]]:-outline-offset-2 has-[[data-row-link][data-focus]]:outline-blue-500 dark:focus-within:bg-white/2.5',
-          striped && 'even:bg-zinc-950/2.5 dark:even:bg-white/2.5',
-          href && striped && 'hover:bg-zinc-950/5 dark:hover:bg-white/5',
-          href && !striped && 'hover:bg-zinc-950/2.5 dark:hover:bg-white/2.5'
+            'cursor-pointer has-[[data-row-link][data-focus]]:outline-1 has-[[data-row-link][data-focus]]:-outline-offset-1 has-[[data-row-link][data-focus]]:outline-border-focus',
+          striped && 'even:[&>td]:bg-[linear-gradient(var(--fill-subtle),var(--fill-subtle))]',
+          href && 'hover:[&>td]:bg-[linear-gradient(var(--fill-subtle),var(--fill-subtle))]'
         )}
       />
     </TableRowContext.Provider>
@@ -75,23 +89,22 @@ export function TableRow({
 }
 
 export function TableHeader({ className, ...props }: React.ComponentPropsWithoutRef<'th'>) {
-  let { bleed, grid } = useContext(TableContext)
+  let { grid } = useContext(TableContext)
 
   return (
     <th
       {...props}
       className={clsx(
         className,
-        'border-b border-b-zinc-950/10 px-4 py-2 font-medium first:pl-(--gutter,--spacing(2)) last:pr-(--gutter,--spacing(2)) dark:border-b-white/10',
-        grid && 'border-l border-l-zinc-950/5 first:border-l-0 dark:border-l-white/5',
-        !bleed && 'sm:first:pl-1 sm:last:pr-1'
+        'h-9 px-3 align-middle text-column whitespace-nowrap text-muted-foreground first:pl-3 last:pr-3',
+        grid && 'border-l border-separator first:border-l-0'
       )}
     />
   )
 }
 
 export function TableCell({ className, children, ...props }: React.ComponentPropsWithoutRef<'td'>) {
-  let { bleed, dense, grid, striped } = useContext(TableContext)
+  let { dense, grid } = useContext(TableContext)
   let { href, target, title } = useContext(TableRowContext)
   let [cellRef, setCellRef] = useState<HTMLElement | null>(null)
 
@@ -101,11 +114,9 @@ export function TableCell({ className, children, ...props }: React.ComponentProp
       {...props}
       className={clsx(
         className,
-        'relative px-4 first:pl-(--gutter,--spacing(2)) last:pr-(--gutter,--spacing(2))',
-        !striped && 'border-b border-zinc-950/5 dark:border-white/5',
-        grid && 'border-l border-l-zinc-950/5 first:border-l-0 dark:border-l-white/5',
-        dense ? 'py-2.5' : 'py-4',
-        !bleed && 'sm:first:pl-1 sm:last:pr-1'
+        'relative bg-row bg-clip-padding px-3 align-middle',
+        dense ? 'h-9 py-1.5' : 'h-table-row py-2',
+        grid && 'border-l border-separator first:border-l-0'
       )}
     >
       {href && (

@@ -1,4 +1,4 @@
-import { PlusIcon } from "@heroicons/react/16/solid";
+import { Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -51,10 +51,10 @@ export function ProjectsPage() {
 
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <Heading>Projects</Heading>
         <Button onClick={() => setParams({ new: "1" })}>
-          <PlusIcon />
+          <Plus />
           New project
         </Button>
       </div>
@@ -66,7 +66,7 @@ export function ProjectsPage() {
       ) : null}
 
       {projects.data && projects.data.data.length > 0 ? (
-        <Table className="mt-8 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+        <Table className="mt-6">
           <TableHead>
             <TableRow>
               <TableHeader>Name</TableHeader>
@@ -88,8 +88,8 @@ export function ProjectsPage() {
                   <TableCell className="text-right">{usage.isLoading ? "…" : fmtNum(u?.tokens)}</TableCell>
                   <TableCell className="text-right">{usage.isLoading ? "…" : fmtNum(u?.calls)}</TableCell>
                   <TableCell className="text-right">{fmtNum(p.stats?.traces ?? 0)}</TableCell>
-                  <TableCell className="text-zinc-500">{fmtRelative(p.last_activity_ms)}</TableCell>
-                  <TableCell className="text-zinc-500">{fmtRelative(p.created_at)}</TableCell>
+                  <TableCell className="text-muted-foreground">{fmtRelative(p.last_activity_ms)}</TableCell>
+                  <TableCell className="text-muted-foreground">{fmtRelative(p.created_at)}</TableCell>
                 </TableRow>
               );
             })}

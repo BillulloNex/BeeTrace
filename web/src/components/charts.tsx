@@ -77,21 +77,21 @@ function ChartTooltip({
   const values = new Map(payload.map((p) => [String(p.dataKey), Number(p.value ?? 0)]));
   const total = [...values.values()].reduce((a, b) => a + b, 0);
   return (
-    <div className="min-w-48 rounded-lg bg-white p-3 text-xs/5 shadow-lg ring-1 ring-zinc-950/10 dark:bg-zinc-800 dark:ring-white/10">
-      <div className="mb-1 font-medium text-zinc-950 dark:text-white">{fmtDay(Number(label), bucket, true)}</div>
+    <div className="min-w-48 rounded-lg bg-card px-3 py-2 text-caption shadow-overlay">
+      <div className="mb-1 text-column text-foreground">{fmtDay(Number(label), bucket, true)}</div>
       {[...series].reverse().map((s) =>
         values.get(s.key) ? (
           <div key={s.key} className="flex items-center justify-between gap-4">
-            <span className="flex min-w-0 items-center gap-2 text-zinc-600 dark:text-zinc-300">
-              <span className="size-2 shrink-0 rounded-xs" style={{ background: s.color }} />
+            <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <span className="size-2 shrink-0 rounded-full" style={{ background: s.color }} />
               <span className="truncate">{s.label}</span>
             </span>
-            <span className="font-medium text-zinc-950 tabular-nums dark:text-white">{format(values.get(s.key)!)}</span>
+            <span className="text-foreground tabular-nums">{format(values.get(s.key)!)}</span>
           </div>
         ) : null,
       )}
       {series.length > 1 ? (
-        <div className="mt-1 flex justify-between border-t border-zinc-950/5 pt-1 font-medium text-zinc-950 dark:border-white/10 dark:text-white">
+        <div className="mt-1 flex justify-between border-t border-separator pt-1 text-column text-foreground">
           <span>Total</span>
           <span className="tabular-nums">{format(total)}</span>
         </div>
@@ -114,10 +114,10 @@ export function StackedBars({
   return (
     <div className="w-full">
       {data.series.length > 1 ? (
-        <ul className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs/5 text-zinc-600 dark:text-zinc-400">
+        <ul className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
           {data.series.map((s) => (
             <li key={s.key} className="flex items-center gap-1.5">
-              <span className="size-2 rounded-xs" style={{ background: s.color }} />
+              <span className="size-2 rounded-full" style={{ background: s.color }} />
               {s.label}
             </li>
           ))}
@@ -126,24 +126,24 @@ export function StackedBars({
       <div style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data.rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barCategoryGap="20%">
-          <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
+          <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="2 4" />
           <XAxis
             dataKey="bucket"
             tickFormatter={(v) => fmtDay(Number(v), bucket)}
-            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+            tick={{ fill: "var(--chart-axis)", fontSize: 11, fontFamily: "var(--font-mono)" }}
             tickLine={false}
             axisLine={false}
             minTickGap={24}
           />
           <YAxis
             tickFormatter={(v) => format(Number(v))}
-            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+            tick={{ fill: "var(--chart-axis)", fontSize: 11, fontFamily: "var(--font-mono)" }}
             tickLine={false}
             axisLine={false}
             width={56}
           />
           <Tooltip
-            cursor={{ fill: "var(--chart-grid)", opacity: 0.5 }}
+            cursor={{ fill: "var(--fill-subtle)" }}
             content={(props: TooltipContentProps<ValueType, NameType>) => (
               <ChartTooltip
                 active={props.active}
@@ -163,7 +163,7 @@ export function StackedBars({
               stackId="a"
               fill={s.color}
               stroke="var(--chart-surface, transparent)"
-              radius={i === data.series.length - 1 ? [4, 4, 0, 0] : 0}
+              radius={i === data.series.length - 1 ? [3, 3, 0, 0] : 0}
               maxBarSize={36}
             />
           ))}

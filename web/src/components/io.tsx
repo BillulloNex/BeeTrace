@@ -30,8 +30,8 @@ function asMessages(v: unknown): Message[] | null {
 const ROLE_COLOR: Record<string, React.ComponentProps<typeof Badge>["color"]> = {
   system: "zinc",
   user: "blue",
-  assistant: "orange",
-  tool: "sky",
+  assistant: "fuchsia",
+  tool: "lime",
 };
 
 function Part({ part }: { part: unknown }) {
@@ -41,16 +41,16 @@ function Part({ part }: { part: unknown }) {
     if (p.type === "text" && typeof p.text === "string") return <p className="whitespace-pre-wrap">{p.text}</p>;
     if (p.type === "tool_use" || p.type === "tool-call" || p.type === "function") {
       return (
-        <div className="rounded-md bg-sky-500/10 p-2">
-          <div className="mb-1 text-xs font-medium text-sky-700 dark:text-sky-400">Tool call · {String(p.name ?? p.toolName ?? "")}</div>
+        <div className="rounded-md bg-info-subtle p-2">
+          <div className="mb-1 text-xs font-medium text-info-foreground">Tool call · {String(p.name ?? p.toolName ?? "")}</div>
           <Json value={p.input ?? p.args ?? p.arguments ?? p} />
         </div>
       );
     }
     if (p.type === "tool_result" || p.type === "tool-result") {
       return (
-        <div className="rounded-md bg-zinc-950/5 p-2 dark:bg-white/5">
-          <div className="mb-1 text-xs font-medium text-zinc-500">Tool result</div>
+        <div className="rounded-md bg-nested p-2">
+          <div className="mb-1 text-column text-muted-foreground">Tool result</div>
           {Array.isArray(p.content) ? (p.content as unknown[]).map((c, i) => <Part key={i} part={c} />) : <Part part={p.content ?? p.output} />}
         </div>
       );
@@ -76,8 +76,8 @@ function ToolCalls({ calls }: { calls: unknown[] }) {
           }
         }
         return (
-          <div key={i} className="rounded-md bg-sky-500/10 p-2">
-            <div className="mb-1 text-xs font-medium text-sky-700 dark:text-sky-400">Tool call · {name}</div>
+          <div key={i} className="rounded-md bg-info-subtle p-2">
+            <div className="mb-1 text-xs font-medium text-info-foreground">Tool call · {name}</div>
             {args !== undefined && args !== null && !(typeof args === "object" && Object.keys(args as object).length === 0) ? (
               <Json value={args} />
             ) : null}
@@ -99,9 +99,9 @@ function Thinking({ value }: { value: unknown }) {
     .join("\n\n");
   if (!text) return null;
   return (
-    <details className="rounded-md bg-zinc-950/[2.5%] p-2 dark:bg-white/5">
-      <summary className="cursor-pointer text-xs font-medium text-zinc-500">Thinking</summary>
-      <p className="mt-2 text-sm/6 whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">{text}</p>
+    <details className="rounded-md bg-nested p-2">
+      <summary className="cursor-pointer text-column text-muted-foreground">Thinking</summary>
+      <p className="mt-2 text-body-sm whitespace-pre-wrap text-muted-foreground">{text}</p>
     </details>
   );
 }
@@ -120,8 +120,8 @@ function MessageBody({ m }: { m: Message }) {
       ) : null}
       {Array.isArray(m.tool_calls) ? <ToolCalls calls={m.tool_calls} /> : null}
       {results.map((r, i) => (
-        <div key={i} className="rounded-md bg-zinc-950/5 p-2 dark:bg-white/5">
-          <div className="mb-1 text-xs font-medium text-zinc-500">
+        <div key={i} className="rounded-md bg-nested p-2">
+          <div className="mb-1 text-column text-muted-foreground">
             Tool result{r.tool_name || r.name ? ` · ${String(r.tool_name ?? r.name)}` : ""}
             {r.is_error ? " · error" : ""}
           </div>
@@ -135,7 +135,7 @@ function MessageBody({ m }: { m: Message }) {
 
 function Json({ value }: { value: unknown }) {
   return (
-    <pre className="overflow-x-auto font-mono text-xs/5 whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">
+    <pre className="overflow-x-auto font-mono text-xs/5 whitespace-pre-wrap text-foreground">
       {typeof value === "string" ? value : JSON.stringify(value, null, 2)}
     </pre>
   );
@@ -152,9 +152,9 @@ export function IOView({ label, text, truncated }: { label: string; text: string
   const shown = messages && !all && messages.length > COLLAPSE_AT ? messages.slice(-COLLAPSE_AT) : messages;
 
   return (
-    <section className="rounded-lg ring-1 ring-zinc-950/10 dark:ring-white/10">
-      <div className="flex items-center justify-between border-b border-zinc-950/5 px-3 py-1.5 dark:border-white/5">
-        <span className="text-sm/6 font-medium">{label}</span>
+    <section className="rounded-xl bg-card shadow-raised">
+      <div className="flex items-center justify-between border-b border-separator px-3 py-1">
+        <span className="text-column text-foreground">{label}</span>
         <div className="flex items-center gap-1">
           {truncated ? <Badge color="amber">truncated</Badge> : null}
           {messages ? (
@@ -164,7 +164,7 @@ export function IOView({ label, text, truncated }: { label: string; text: string
           ) : null}
         </div>
       </div>
-      <div className="max-h-[36rem] overflow-y-auto p-3 text-sm/6">
+      <div className="max-h-[36rem] overflow-y-auto p-3 text-body">
         {messages && !raw ? (
           <div className="space-y-3">
             {messages.length > (shown?.length ?? 0) ? (

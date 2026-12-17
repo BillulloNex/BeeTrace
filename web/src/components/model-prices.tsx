@@ -1,4 +1,4 @@
-import { PlusIcon } from "@heroicons/react/16/solid";
+import { Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type CustomModel } from "../api";
@@ -134,7 +134,7 @@ function ModelPriceDialog({ projectId, draft, onClose }: { projectId: string; dr
                     <Label>{LABELS[k]}</Label>
                     <Description>USD per 1M tokens</Description>
                     <InputGroup>
-                      <span data-slot="icon" className="text-sm/6 text-zinc-500">
+                      <span data-slot="icon" className="text-body-sm text-muted-foreground">
                         $
                       </span>
                       <Input
@@ -191,22 +191,22 @@ export function ModelPrices({ projectId }: { projectId: string }) {
           </Text>
         </div>
         <Button outline onClick={() => setDraft(newDraft())}>
-          <PlusIcon />
+          <Plus />
           Add model price
         </Button>
       </div>
 
       {unpriced.data && unpriced.data.data.length > 0 ? (
-        <div className="mt-6 rounded-lg bg-amber-400/10 px-4 py-3 ring-1 ring-amber-400/30">
-          <div className="text-sm/6 font-medium text-amber-800 dark:text-amber-300">
+        <div className="mt-6 rounded-xl border border-warning-edge bg-warning-subtle px-4 py-3">
+          <div className="text-subheading text-warning-foreground">
             Models with no price in the last {unpriced.data.days} days
           </div>
           <ul className="mt-2 space-y-1">
             {unpriced.data.data.map((u) => (
-              <li key={u.model} className="flex flex-wrap items-center justify-between gap-2 text-sm/6">
+              <li key={u.model} className="flex flex-wrap items-center justify-between gap-2 text-body-sm">
                 <span>
                   <span className="font-mono text-xs">{u.model}</span>
-                  <span className="ml-2 text-zinc-500">
+                  <span className="ml-2 text-muted-foreground">
                     {fmtNum(u.generations)} {u.generations === 1 ? "call" : "calls"} · {fmtNum(u.total_tokens)} tokens
                     counted at $0
                   </span>
@@ -248,7 +248,7 @@ export function ModelPrices({ projectId }: { projectId: string }) {
                     {m.model_name}
                     {m.tiers.length > 1 ? <Badge className="ml-2">{m.tiers.length} tiers</Badge> : null}
                   </TableCell>
-                  <TableCell className="max-w-56 truncate font-mono text-xs text-zinc-500">{m.match_pattern}</TableCell>
+                  <TableCell className="max-w-56 truncate font-mono text-xs text-muted-foreground">{m.match_pattern}</TableCell>
                   {(Object.keys(LABELS) as PriceKey[]).map((k) => (
                     <TableCell key={k} className="text-right">
                       {perMillion(pick(prices, k))}
@@ -274,7 +274,7 @@ export function ModelPrices({ projectId }: { projectId: string }) {
           </TableBody>
         </Table>
       ) : null}
-      <Text className="mt-2 text-xs/5">Prices per 1M tokens.</Text>
+      <Text className="mt-2 text-caption">Prices per 1M tokens.</Text>
 
       <ModelPriceDialog projectId={projectId} draft={draft} onClose={() => setDraft(null)} />
 

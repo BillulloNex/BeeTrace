@@ -31,3 +31,11 @@ SOFTWARE.
 web/src/catalyst contains components from Catalyst (https://catalyst.tailwindui.com), part of
 Tailwind Plus. They are used under the Tailwind Plus license (https://tailwindcss.com/plus/license),
 not the MIT license above, as part of this open-source end product.
+
+------------------------------------------------------------------------------
+The dashboard's visual design (web/src/styles.css tokens and the restyled components in
+web/src/catalyst and web/src/components) is adapted from Mastra's design system,
+@mastra/playground-ui (https://github.com/mastra-ai/mastra), used under the Apache License 2.0.
+
+web/src/fonts contains Mona Sans (GitHub) and Commit Mono (Eigil Nikolajsen), both under the
+SIL Open Font License 1.1; see the OFL-*.txt files beside them.

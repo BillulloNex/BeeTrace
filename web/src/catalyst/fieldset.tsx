@@ -24,7 +24,7 @@ export function Legend({
       {...props}
       className={clsx(
         className,
-        'text-base/6 font-semibold text-zinc-950 data-disabled:opacity-50 sm:text-sm/6 dark:text-white'
+        'text-subheading text-foreground data-disabled:opacity-50'
       )}
     />
   )
@@ -40,11 +40,11 @@ export function Field({ className, ...props }: { className?: string } & Omit<Hea
       {...props}
       className={clsx(
         className,
-        '[&>[data-slot=label]+[data-slot=control]]:mt-3',
+        '[&>[data-slot=label]+[data-slot=control]]:mt-2',
         '[&>[data-slot=label]+[data-slot=description]]:mt-1',
-        '[&>[data-slot=description]+[data-slot=control]]:mt-3',
-        '[&>[data-slot=control]+[data-slot=description]]:mt-3',
-        '[&>[data-slot=control]+[data-slot=error]]:mt-3',
+        '[&>[data-slot=description]+[data-slot=control]]:mt-2',
+        '[&>[data-slot=control]+[data-slot=description]]:mt-2',
+        '[&>[data-slot=control]+[data-slot=error]]:mt-2',
         '*:data-[slot=label]:font-medium'
       )}
     />
@@ -58,7 +58,7 @@ export function Label({ className, ...props }: { className?: string } & Omit<Hea
       {...props}
       className={clsx(
         className,
-        'text-base/6 text-zinc-950 select-none data-disabled:opacity-50 sm:text-sm/6 dark:text-white'
+        'text-label text-foreground select-none data-disabled:opacity-50'
       )}
     />
   )
@@ -72,7 +72,7 @@ export function Description({
     <Headless.Description
       data-slot="description"
       {...props}
-      className={clsx(className, 'text-base/6 text-zinc-500 data-disabled:opacity-50 sm:text-sm/6 dark:text-zinc-400')}
+      className={clsx(className, 'text-caption text-muted-foreground data-disabled:opacity-50')}
     />
   )
 }
@@ -85,7 +85,7 @@ export function ErrorMessage({
     <Headless.Description
       data-slot="error"
       {...props}
-      className={clsx(className, 'text-base/6 text-red-600 data-disabled:opacity-50 sm:text-sm/6 dark:text-red-500')}
+      className={clsx(className, 'text-caption text-destructive-foreground data-disabled:opacity-50')}
     />
   )
 }

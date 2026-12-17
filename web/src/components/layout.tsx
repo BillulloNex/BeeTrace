@@ -1,20 +1,19 @@
 import {
-  ArrowRightStartOnRectangleIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  PlusIcon,
-  Squares2X2Icon,
-} from "@heroicons/react/16/solid";
-import {
-  ChartBarIcon,
-  ChatBubbleLeftRightIcon,
-  Cog6ToothIcon,
-  FolderIcon,
-  ListBulletIcon,
-  UsersIcon,
-} from "@heroicons/react/20/solid";
+  Check,
+  ChevronRight,
+  ChevronsUpDown,
+  FolderOpen,
+  LayoutDashboard,
+  LayoutGrid,
+  ListTree,
+  LogOut,
+  MessagesSquare,
+  Plus,
+  Settings,
+  Users,
+} from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { Fragment } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { api, type Project } from "../api";
 import {
@@ -27,6 +26,7 @@ import {
   DropdownMenu,
   DropdownSection,
 } from "../catalyst/dropdown";
+import { Link } from "../catalyst/link";
 import { Navbar, NavbarItem, NavbarLabel, NavbarSection, NavbarSpacer } from "../catalyst/navbar";
 import {
   Sidebar,
@@ -73,9 +73,9 @@ export function lastProject(): string | null {
 function ProjectMenu({ current }: { current: Project | undefined }) {
   const projects = useProjects();
   return (
-    <DropdownMenu className="min-w-80 lg:min-w-64" anchor="bottom start">
+    <DropdownMenu className="min-w-(--button-width) lg:min-w-56" anchor="bottom start">
       <DropdownItem href="/projects">
-        <Squares2X2Icon />
+        <LayoutGrid />
         <DropdownLabel>All projects</DropdownLabel>
       </DropdownItem>
       <DropdownDivider />
@@ -86,7 +86,7 @@ function ProjectMenu({ current }: { current: Project | undefined }) {
             <DropdownLabel>{p.name}</DropdownLabel>
             {p.id === current?.id ? (
               <span className="col-start-5 row-start-1 flex justify-self-end">
-                <CheckIcon className="size-4 fill-current" aria-label="current project" />
+                <Check className="size-4 text-icon" aria-label="current project" />
               </span>
             ) : null}
           </DropdownItem>
@@ -94,7 +94,7 @@ function ProjectMenu({ current }: { current: Project | undefined }) {
       </DropdownSection>
       <DropdownDivider />
       <DropdownItem href="/projects?new=1">
-        <PlusIcon />
+        <Plus />
         <DropdownLabel>New project…</DropdownLabel>
       </DropdownItem>
     </DropdownMenu>
@@ -104,10 +104,10 @@ function ProjectMenu({ current }: { current: Project | undefined }) {
 function ProjectSwitcher({ current }: { current: Project | undefined }) {
   return (
     <Dropdown>
-      <DropdownButton as={SidebarItem}>
-        <Logo data-slot="avatar" className="size-6 sm:size-5" />
+      <DropdownButton as={SidebarItem} className="[&>*]:h-header [&>*]:px-2 [&>*]:text-subheading [&>*]:text-foreground">
+        <Logo data-slot="avatar" className="size-6" />
         <SidebarLabel>{current?.name ?? "BeeTrace"}</SidebarLabel>
-        <ChevronDownIcon />
+        <ChevronsUpDown />
       </DropdownButton>
       <ProjectMenu current={current} />
     </Dropdown>
@@ -120,11 +120,55 @@ function NavbarProjectSwitcher({ current }: { current: Project | undefined }) {
     <Dropdown>
       <DropdownButton as={NavbarItem}>
         <Logo data-slot="avatar" className="size-6" />
-        <NavbarLabel>{current?.name ?? "BeeTrace"}</NavbarLabel>
-        <ChevronDownIcon />
+        <NavbarLabel className="text-subheading">{current?.name ?? "BeeTrace"}</NavbarLabel>
+        <ChevronsUpDown />
       </DropdownButton>
       <ProjectMenu current={current} />
     </Dropdown>
+  );
+}
+
+const SECTIONS: Record<string, string> = {
+  traces: "Traces",
+  sessions: "Sessions",
+  users: "Users",
+  settings: "Settings",
+};
+
+/** Mastra Studio's 40px bar across the top of the main frame: where you are, as breadcrumbs. */
+function FrameHeader({ pathname, base, projectName }: { pathname: string; base: string | null; projectName?: string }) {
+  const crumbs: { label: string; href?: string; mono?: boolean }[] = [];
+  if (!base) {
+    crumbs.push({ label: "Projects" });
+  } else {
+    const rest = pathname.slice(base.length).split("/").filter(Boolean);
+    crumbs.push({ label: projectName ?? "Project", href: base });
+    const section = rest[0];
+    if (!section) crumbs.push({ label: "Dashboard" });
+    else {
+      crumbs.push({ label: SECTIONS[section] ?? section, href: rest[1] ? `${base}/${section}` : undefined });
+      if (rest[1]) crumbs.push({ label: decodeURIComponent(rest[1]), mono: section === "traces" });
+    }
+  }
+  return (
+    <div className="flex h-header shrink-0 items-center border-b border-border px-4 max-lg:hidden">
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-label">
+        {crumbs.map((c, i) => (
+          <Fragment key={i}>
+            {i > 0 ? <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" /> : null}
+            {c.href ? (
+              <Link href={c.href} className="truncate text-muted-foreground transition-colors hover:text-foreground">
+                {c.label}
+              </Link>
+            ) : (
+              <span aria-current="page" className={c.mono ? "truncate font-mono text-caption text-foreground" : "truncate text-foreground"}>
+                {c.label}
+              </span>
+            )}
+          </Fragment>
+        ))}
+      </nav>
+    </div>
   );
 }
 
@@ -139,6 +183,7 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
 
   return (
     <SidebarLayout
+      header={<FrameHeader pathname={pathname} base={base} projectName={current?.name} />}
       navbar={
         <Navbar>
           <NavbarSection className="min-w-0">
@@ -147,7 +192,7 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
           <NavbarSpacer />
           <NavbarSection>
             <NavbarItem onClick={onLogout} aria-label="Sign out">
-              <ArrowRightStartOnRectangleIcon />
+              <LogOut />
             </NavbarItem>
           </NavbarSection>
         </Navbar>
@@ -162,29 +207,29 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
               <>
                 <SidebarSection>
                   <SidebarItem href={base} current={pathname === base}>
-                    <ChartBarIcon />
+                    <LayoutDashboard />
                     <SidebarLabel>Dashboard</SidebarLabel>
                   </SidebarItem>
                 </SidebarSection>
                 <SidebarSection>
                   <SidebarHeading>Tracing</SidebarHeading>
                   <SidebarItem href={`${base}/traces`} current={at("/traces")}>
-                    <ListBulletIcon />
+                    <ListTree />
                     <SidebarLabel>Traces</SidebarLabel>
                   </SidebarItem>
                   <SidebarItem href={`${base}/sessions`} current={at("/sessions")}>
-                    <ChatBubbleLeftRightIcon />
+                    <MessagesSquare />
                     <SidebarLabel>Sessions</SidebarLabel>
                   </SidebarItem>
                   <SidebarItem href={`${base}/users`} current={at("/users")}>
-                    <UsersIcon />
+                    <Users />
                     <SidebarLabel>Users</SidebarLabel>
                   </SidebarItem>
                 </SidebarSection>
                 <SidebarSpacer />
                 <SidebarSection>
                   <SidebarItem href={`${base}/settings`} current={at("/settings")}>
-                    <Cog6ToothIcon />
+                    <Settings />
                     <SidebarLabel>Settings</SidebarLabel>
                   </SidebarItem>
                 </SidebarSection>
@@ -192,7 +237,7 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
             ) : (
               <SidebarSection>
                 <SidebarItem href="/projects" current={pathname.startsWith("/projects")}>
-                  <FolderIcon />
+                  <FolderOpen />
                   <SidebarLabel>Projects</SidebarLabel>
                 </SidebarItem>
               </SidebarSection>
@@ -200,23 +245,18 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
           </SidebarBody>
           <SidebarFooter className="max-lg:hidden">
             <Dropdown>
-              <DropdownButton as={SidebarItem}>
-                <span className="flex min-w-0 items-center gap-3">
-                  <Logo className="size-6" />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm/5 font-medium text-zinc-950 dark:text-white">
-                      BeeTrace
-                    </span>
-                    <span className="block truncate text-xs/5 font-normal text-zinc-500 dark:text-zinc-400">
-                      Admin
-                    </span>
+              <DropdownButton as={SidebarItem} className="[&>*]:h-control-lg [&>*]:px-2">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="grid size-6 shrink-0 place-items-center rounded-full bg-fill text-meta text-foreground uppercase">
+                    A
                   </span>
+                  <span className="min-w-0 truncate text-label text-foreground">Admin</span>
                 </span>
-                <ChevronUpIcon />
+                <ChevronsUpDown />
               </DropdownButton>
-              <DropdownMenu className="min-w-64" anchor="top start">
+              <DropdownMenu className="min-w-(--button-width)" anchor="top start">
                 <DropdownItem onClick={onLogout}>
-                  <ArrowRightStartOnRectangleIcon />
+                  <LogOut />
                   <DropdownLabel>Sign out</DropdownLabel>
                 </DropdownItem>
               </DropdownMenu>

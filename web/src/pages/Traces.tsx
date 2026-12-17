@@ -1,4 +1,4 @@
-import { MagnifyingGlassIcon } from "@heroicons/react/16/solid";
+import { Search } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -22,7 +22,7 @@ function Snippet({ text }: { text: string }) {
     <span>
       {parts.map((p, i) =>
         p.startsWith("«") ? (
-          <mark key={i} className="rounded-sm bg-amber-400/30 px-0.5 text-inherit dark:bg-amber-400/20">
+          <mark key={i} className="rounded-sm bg-warning-subtle px-0.5 text-warning-foreground shadow-[inset_0_0_0_1px_var(--warning-edge)]">
             {p.slice(1, -1)}
           </mark>
         ) : (
@@ -41,7 +41,7 @@ function SearchResults({ projectId, q, mode }: { projectId: string; q: string; m
   if (results.data?.error) return <ErrorState error={results.data.error} />;
   if (rows.length === 0) return <EmptyState title="No matches">Search covers the last 14 days of traces.</EmptyState>;
   return (
-    <Table dense className="mt-4 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+    <Table dense className="mt-4">
       <TableHead>
         <TableRow>
           <TableHeader>Time</TableHeader>
@@ -57,7 +57,7 @@ function SearchResults({ projectId, q, mode }: { projectId: string; q: string; m
             href={`/project/${projectId}/traces/${r.trace_id}?observation=${r.span_id}`}
             title={r.name}
           >
-            <TableCell className="whitespace-nowrap text-zinc-500" title={fmtTime(r.start_ms)}>
+            <TableCell className="whitespace-nowrap text-muted-foreground" title={fmtTime(r.start_ms)}>
               {fmtRelative(r.start_ms)}
             </TableCell>
             <TableCell className="max-w-64">
@@ -66,7 +66,7 @@ function SearchResults({ projectId, q, mode }: { projectId: string; q: string; m
                 <span className="truncate font-medium">{r.name}</span>
               </div>
             </TableCell>
-            <TableCell className="max-w-xl text-sm/5 whitespace-normal text-zinc-600 dark:text-zinc-400">
+            <TableCell className="max-w-xl text-body-sm whitespace-normal text-muted-foreground">
               {mode === "keyword" ? <Snippet text={r.snippet ?? ""} /> : `${Math.round((r.score ?? 0) * 100)}%`}
             </TableCell>
             <TableCell className="text-right">{fmtUsd(r.total_cost)}</TableCell>
@@ -108,7 +108,7 @@ export function TracesPage() {
           }}
         >
           <InputGroup>
-            <MagnifyingGlassIcon />
+            <Search />
             <Input
               name="q"
               placeholder={mode === "semantic" ? "Describe what you're looking for…" : "Search inputs, outputs and errors…"}

@@ -1,4 +1,4 @@
-import { ChevronLeftIcon } from "@heroicons/react/16/solid";
+import { ChevronLeft } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useMemo } from "react";
@@ -62,7 +62,7 @@ function ObservationPanel({ projectId, spanId }: { projectId: string; spanId: st
           <LevelBadge level={o.level} />
           <Subheading className="truncate">{o.name}</Subheading>
         </div>
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
+        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
           <span>{fmtTime(o.start_ms)}</span>
           <span>Latency {fmtDuration(o.end_ms !== null ? o.end_ms - o.start_ms : null)}</span>
           {o.completion_start_ms ? <span>First token {fmtDuration(o.completion_start_ms - o.start_ms)}</span> : null}
@@ -71,7 +71,7 @@ function ObservationPanel({ projectId, spanId }: { projectId: string; spanId: st
           {o.total_cost ? <span>{fmtUsd(o.total_cost)}</span> : null}
         </div>
         {o.status_message ? (
-          <div className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 font-mono text-xs/5 whitespace-pre-wrap text-red-700 dark:text-red-400">
+          <div className="mt-3 rounded-lg border border-destructive-edge bg-destructive-subtle px-3 py-2 font-mono text-xs/5 whitespace-pre-wrap text-destructive-foreground">
             {o.status_message}
           </div>
         ) : null}
@@ -106,7 +106,7 @@ function ObservationPanel({ projectId, spanId }: { projectId: string; spanId: st
               </TableRow>
             </TableBody>
           </Table>
-          <p className="mt-2 text-xs/5 text-zinc-500">
+          <p className="mt-2 text-caption text-muted-foreground">
             {o.cost_source === "provided" ? "Cost reported by the client." : o.pricing_tier ? `Priced with the ${o.pricing_tier} tier.` : "No price for this model."}
           </p>
         </div>
@@ -128,7 +128,7 @@ function ObservationPanel({ projectId, spanId }: { projectId: string; spanId: st
 
       {Object.keys(metadata).length > 0 ? (
         <details className="group">
-          <summary className="cursor-pointer text-sm/6 font-semibold text-zinc-950 dark:text-white">
+          <summary className="cursor-pointer text-subheading text-foreground">
             Metadata ({Object.keys(metadata).length})
           </summary>
           <DescriptionList className="mt-2">
@@ -169,9 +169,9 @@ export function TraceDetailPage() {
     <>
       <Link
         href={`/project/${projectId}/traces`}
-        className="inline-flex items-center gap-2 text-sm/6 text-zinc-500 dark:text-zinc-400"
+        className="inline-flex items-center gap-1 text-label text-muted-foreground transition-colors hover:text-foreground"
       >
-        <ChevronLeftIcon className="size-4 fill-zinc-400 dark:fill-zinc-500" />
+        <ChevronLeft className="size-4 text-muted-icon" />
         Traces
       </Link>
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -185,26 +185,26 @@ export function TraceDetailPage() {
           <Badge key={t}>{t}</Badge>
         ))}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
+      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-body-sm text-muted-foreground">
         <span>{fmtTime(start)}</span>
         <span>Latency {fmtDuration(end - start)}</span>
         {trace ? <span>{fmtNum(trace.total_tokens)} tokens</span> : null}
         {trace ? <span>{fmtUsd(trace.total_cost)}</span> : null}
         {trace?.user_id ? (
-          <Link className="underline decoration-zinc-950/20 dark:decoration-white/20" href={`/project/${projectId}/users/${encodeURIComponent(trace.user_id)}`}>
+          <Link className="underline decoration-border-strong underline-offset-2 hover:text-foreground" href={`/project/${projectId}/users/${encodeURIComponent(trace.user_id)}`}>
             User {trace.user_id}
           </Link>
         ) : null}
         {trace?.session_id ? (
-          <Link className="underline decoration-zinc-950/20 dark:decoration-white/20" href={`/project/${projectId}/sessions/${encodeURIComponent(trace.session_id)}`}>
+          <Link className="underline decoration-border-strong underline-offset-2 hover:text-foreground" href={`/project/${projectId}/sessions/${encodeURIComponent(trace.session_id)}`}>
             Session {trace.session_id}
           </Link>
         ) : null}
-        <span className="font-mono text-xs/6">{traceId}</span>
+        <span className="font-mono text-caption/5 text-subtle-foreground">{traceId}</span>
       </div>
 
-      <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div className="overflow-hidden rounded-lg ring-1 ring-zinc-950/10 lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto dark:ring-white/10">
+      <div className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div className="self-start overflow-hidden rounded-xl bg-card p-1 shadow-raised lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto">
           {nodes.map(({ obs, depth }) => {
             const left = ((obs.start_ms - start) / span) * 100;
             const width = Math.max((((obs.end_ms ?? obs.start_ms) - obs.start_ms) / span) * 100, 0.5);
@@ -223,22 +223,22 @@ export function TraceDetailPage() {
                   )
                 }
                 className={clsx(
-                  "block w-full border-b border-zinc-950/5 px-3 py-2 text-left last:border-b-0 dark:border-white/5",
-                  selected === obs.span_id ? "bg-zinc-950/5 dark:bg-white/10" : "hover:bg-zinc-950/2.5 dark:hover:bg-white/5",
+                  "block w-full cursor-pointer rounded-lg px-3 py-2 text-left transition-colors duration-150",
+                  selected === obs.span_id ? "bg-fill" : "hover:bg-fill-subtle",
                 )}
               >
                 <div className="flex items-center gap-2" style={{ paddingLeft: depth * 14 }}>
                   <TypeBadge type={obs.type} />
-                  <span className="min-w-0 flex-1 truncate text-sm/6 font-medium">{obs.name}</span>
-                  {obs.level === "ERROR" ? <span className="size-2 shrink-0 rounded-full bg-red-500" aria-label="error" /> : null}
-                  <span className="shrink-0 text-xs/5 text-zinc-500 tabular-nums">
+                  <span className="min-w-0 flex-1 truncate text-label text-foreground">{obs.name}</span>
+                  {obs.level === "ERROR" ? <span className="size-2 shrink-0 rounded-full bg-destructive-indicator" aria-label="error" /> : null}
+                  <span className="shrink-0 font-mono text-caption text-subtle-foreground tabular-nums">
                     {fmtDuration(obs.end_ms !== null ? obs.end_ms - obs.start_ms : null)}
                     {obs.total_cost ? ` · ${fmtUsd(obs.total_cost)}` : ""}
                   </span>
                 </div>
-                <div className="mt-1.5 h-1 rounded-full bg-zinc-950/5 dark:bg-white/5" style={{ marginLeft: depth * 14 }}>
+                <div className="mt-1.5 h-1 rounded-full bg-fill" style={{ marginLeft: depth * 14 }}>
                   <div
-                    className={clsx("h-1 rounded-full", obs.level === "ERROR" ? "bg-red-500" : obs.type === "GENERATION" ? "bg-orange-500" : "bg-zinc-400 dark:bg-zinc-500")}
+                    className={clsx("h-1 rounded-full", obs.level === "ERROR" ? "bg-destructive-indicator" : obs.type === "GENERATION" ? "bg-(--span-model)" : "bg-muted-foreground")}
                     style={{ marginLeft: `${left}%`, width: `${width}%` }}
                   />
                 </div>

@@ -1,4 +1,4 @@
-import { ChevronLeftIcon } from "@heroicons/react/16/solid";
+import { ChevronLeft } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { Heading } from "../catalyst/heading";
 import { Link } from "../catalyst/link";
@@ -12,7 +12,7 @@ export function SessionsPage() {
   const range = useRange("7d");
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <Heading>Sessions</Heading>
         <div className="min-w-0 max-w-full">
           <RangePicker range={range} />
@@ -36,8 +36,8 @@ export function SessionDetailPage() {
   const { sessionId = "" } = useParams();
   return (
     <>
-      <Link href={`/project/${projectId}/sessions`} className="inline-flex items-center gap-2 text-sm/6 text-zinc-500 dark:text-zinc-400">
-        <ChevronLeftIcon className="size-4 fill-zinc-400 dark:fill-zinc-500" />
+      <Link href={`/project/${projectId}/sessions`} className="inline-flex items-center gap-1 text-label text-muted-foreground transition-colors hover:text-foreground">
+        <ChevronLeft className="size-4 text-muted-icon" />
         Sessions
       </Link>
       <Heading className="mt-4 break-all">Session {sessionId}</Heading>

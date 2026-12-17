@@ -45,7 +45,7 @@ export function TracesTable({ filter, empty }: { filter: TraceFilter; empty?: Re
 
   return (
     <>
-      <Table dense className="mt-4 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+      <Table dense className="mt-4">
         <TableHead>
           <TableRow>
             <TableHeader>Time</TableHeader>
@@ -60,7 +60,7 @@ export function TracesTable({ filter, empty }: { filter: TraceFilter; empty?: Re
         <TableBody>
           {rows.map((t) => (
             <TableRow key={t.trace_id} href={`/project/${filter.projectId}/traces/${t.trace_id}`} title={t.name ?? t.trace_id}>
-              <TableCell className="whitespace-nowrap text-zinc-500" title={fmtTime(t.start_ms)}>
+              <TableCell className="whitespace-nowrap text-muted-foreground" title={fmtTime(t.start_ms)}>
                 {fmtRelative(t.start_ms)}
               </TableCell>
               <TableCell className="max-w-56">
@@ -69,8 +69,8 @@ export function TracesTable({ filter, empty }: { filter: TraceFilter; empty?: Re
                   {t.error_count > 0 ? <Badge color="red">{t.error_count} error{t.error_count > 1 ? "s" : ""}</Badge> : null}
                 </div>
               </TableCell>
-              <TableCell className="max-w-96 truncate text-zinc-500">{preview(t.input_preview) || "–"}</TableCell>
-              <TableCell className="max-w-48 truncate text-zinc-500">{t.user_id ?? "–"}</TableCell>
+              <TableCell className="max-w-96 truncate text-muted-foreground">{preview(t.input_preview) || "–"}</TableCell>
+              <TableCell className="max-w-48 truncate text-muted-foreground">{t.user_id ?? "–"}</TableCell>
               <TableCell className="text-right whitespace-nowrap">{fmtDuration(t.end_ms - t.start_ms)}</TableCell>
               <TableCell className="text-right">{fmtNum(t.total_tokens)}</TableCell>
               <TableCell className="text-right">{fmtUsd(t.total_cost)}</TableCell>

@@ -1,8 +1,8 @@
 import * as Headless from "@headlessui/react";
-import { CalendarIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from "@heroicons/react/16/solid";
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { Calendar as CalendarIcon, Check as CheckIcon, ChevronDown as ChevronDownIcon, ChevronLeft as ChevronLeftIcon, ChevronRight as ChevronRightIcon } from "lucide-react";
 import { Button } from "../catalyst/button";
 import { Field, Label } from "../catalyst/fieldset";
 import { Input } from "../catalyst/input";
@@ -29,8 +29,8 @@ function Chip({ children, className }: { children: React.ReactNode; className?: 
     <span
       className={clsx(
         className,
-        "inline-flex h-5 min-w-8 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-xs/5 font-medium",
-        "bg-zinc-950/5 text-zinc-700 dark:bg-white/10 dark:text-zinc-200",
+        "inline-flex h-5 min-w-8 shrink-0 items-center justify-center rounded-[7px] px-1.5 font-mono text-column",
+        "bg-fill text-muted-foreground shadow-inset",
       )}
     >
       {children}
@@ -55,7 +55,7 @@ export function RangePicker({ range }: { range: RangeState }) {
         className={clsx(
           "z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl p-1",
           "[--anchor-gap:--spacing(2)] [--anchor-padding:--spacing(4)]",
-          "bg-white shadow-lg ring-1 ring-zinc-950/10 dark:bg-zinc-800 dark:ring-white/10 dark:ring-inset",
+          "bg-card shadow-overlay",
           "outline outline-transparent focus:outline-hidden",
           "transition data-closed:opacity-0 data-leave:duration-100 data-leave:ease-in",
         )}
@@ -93,9 +93,9 @@ function PickerPanel({ range, close }: { range: RangeState; close: () => void })
 }
 
 const ITEM = clsx(
-  "group flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-left sm:px-3 sm:py-1.5",
-  "text-base/6 text-zinc-950 sm:text-sm/6 dark:text-white",
-  "hover:bg-zinc-950/5 focus:outline-hidden focus-visible:bg-blue-500 focus-visible:text-white dark:hover:bg-white/5",
+  "group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-left",
+  "text-menu text-foreground",
+  "hover:bg-fill focus:outline-hidden focus-visible:bg-fill",
 );
 
 function PresetList({
@@ -118,7 +118,7 @@ function PresetList({
     const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
     items[next]?.focus();
   };
-  const chipFocus = "group-focus-visible:bg-white/20 group-focus-visible:text-white";
+  const chipFocus = "group-aria-[current=true]:text-foreground";
   return (
     <div ref={ref} onKeyDown={onKeyDown} aria-label="Time range">
       {PRESETS.map((p) => (
@@ -133,10 +133,10 @@ function PresetList({
         >
           <Chip className={chipFocus}>{p.key}</Chip>
           <span className="flex-1">{p.label}</span>
-          {p.key === current ? <CheckIcon className="size-4 shrink-0 fill-current" /> : null}
+          {p.key === current ? <CheckIcon className="size-4 shrink-0 text-icon" /> : null}
         </button>
       ))}
-      <div className="mx-3.5 my-1 h-px bg-zinc-950/5 sm:mx-3 dark:bg-white/10" />
+      <div className="mx-2 my-1 h-px bg-separator" />
       <button
         type="button"
         data-range-item
@@ -146,10 +146,10 @@ function PresetList({
         onClick={onCalendar}
       >
         <span className="inline-flex h-5 min-w-8 shrink-0 items-center justify-center">
-          <CalendarIcon className="size-4 fill-zinc-500 group-focus-visible:fill-white dark:fill-zinc-400" />
+          <CalendarIcon className="size-4 text-muted-icon" />
         </span>
         <span className="flex-1">Select from calendar</span>
-        {current === "custom" ? <CheckIcon className="size-4 shrink-0 fill-current" /> : null}
+        {current === "custom" ? <CheckIcon className="size-4 shrink-0 text-icon" /> : null}
       </button>
     </div>
   );
@@ -281,7 +281,7 @@ function CalendarView({
         <Button plain aria-label="Previous month" onClick={() => shiftMonth(-1)}>
           <ChevronLeftIcon />
         </Button>
-        <div className="text-sm/6 font-medium text-zinc-950 dark:text-white" aria-live="polite">
+        <div className="text-label text-foreground" aria-live="polite">
           {month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}
         </div>
         <Button plain aria-label="Next month" disabled={atLatestMonth} onClick={() => shiftMonth(1)}>
@@ -289,7 +289,7 @@ function CalendarView({
         </Button>
       </div>
 
-      <div className="mt-2 grid grid-cols-7 text-center text-xs/6 text-zinc-500 dark:text-zinc-400" aria-hidden="true">
+      <div className="mt-2 grid grid-cols-7 text-center text-column leading-6 text-muted-foreground" aria-hidden="true">
         {weekdays.map((w) => (
           <div key={w}>{w}</div>
         ))}
@@ -306,7 +306,7 @@ function CalendarView({
               key={d.getTime()}
               className={clsx(
                 "flex justify-center",
-                (inside || (isStart && rangeEnd && !isEnd) || (isEnd && !isStart)) && "bg-blue-500/10 dark:bg-blue-400/15",
+                (inside || (isStart && rangeEnd && !isEnd) || (isEnd && !isStart)) && "bg-fill",
                 isStart && rangeEnd && !isEnd && "rounded-l-lg",
                 isEnd && !isStart && "rounded-r-lg",
               )}
@@ -322,13 +322,13 @@ function CalendarView({
                 onMouseEnter={() => setHover(d)}
                 onFocus={() => setFocus(d)}
                 className={clsx(
-                  "relative size-9 rounded-lg text-sm/6 tabular-nums focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500",
+                  "relative size-9 cursor-pointer rounded-lg text-body-sm tabular-nums focus:outline-hidden focus-visible:ring-2 focus-visible:ring-border-focus disabled:cursor-default",
                   isStart || isEnd
-                    ? "bg-blue-500 font-medium text-white"
+                    ? "bg-fill-inverse font-medium text-background"
                     : disabled
-                      ? "text-zinc-300 dark:text-zinc-600"
-                      : "text-zinc-950 hover:bg-zinc-950/5 dark:text-white dark:hover:bg-white/10",
-                  sameDay(d, today) && !(isStart || isEnd) && "font-semibold text-blue-600 dark:text-blue-400",
+                      ? "text-subtle-foreground"
+                      : "text-foreground hover:bg-fill-hover",
+                  sameDay(d, today) && !(isStart || isEnd) && "font-semibold text-info-foreground",
                 )}
               >
                 {d.getDate()}
@@ -348,9 +348,9 @@ function CalendarView({
           <Input type="time" step={1} value={endTime} onChange={(e) => setEndTime(e.target.value)} />
         </Field>
       </div>
-      <p className="mt-2 text-xs/5 text-zinc-500 dark:text-zinc-400">
+      <p className="mt-2 text-caption text-muted-foreground">
         {invalid ? (
-          <span className="text-red-600 dark:text-red-400">The end must be after the start.</span>
+          <span className="text-destructive-foreground">The end must be after the start.</span>
         ) : (
           <>Local time: {timeZoneLabel()}</>
         )}
