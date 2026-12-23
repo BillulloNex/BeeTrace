@@ -56,11 +56,14 @@ export function fakeBucket() {
   return {
     files,
     hooks,
-    put: async (key: string, value: ArrayBuffer) => void files.set(key, new Uint8Array(value)),
-    get: async (key: string) => {
+    put: async (key: string, value: ArrayBuffer | string) =>
+      void files.set(key, typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value)),
+    get: async (key: string, options?: { range?: { offset: number; length: number } }) => {
       await hooks.beforeGet?.(key);
-      const v = files.get(key);
-      return v ? { arrayBuffer: async () => v.slice().buffer } : null;
+      const all = files.get(key);
+      const range = options?.range;
+      const v = range ? all?.slice(range.offset, range.offset + range.length) : all;
+      return v ? { arrayBuffer: async () => v.slice().buffer, body: new Blob([v]).stream() } : null;
     },
   };
 }

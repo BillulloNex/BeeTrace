@@ -5,6 +5,8 @@
  *   traces/<project>/<trace>/<sha>.index.json.gz   summary, and every span without its content
  *   traces/<project>/<trace>/<sha>.part.jsonl.gz   content (input, output, metadata), a few MB each
  *
+ *   traces/<project>/<trace>/<sha>.page.json.gz    spans of a very long trace that don't fit the index
+ *
  * A small trace has its content inside the index, so it is one file. Names are the hash of what is
  * inside: writing the same thing twice gives the same file, and spans that arrive later add a part
  * and a new index without touching the parts already there. The summary row names the current index.
@@ -20,6 +22,8 @@ export type SpanRow = Record<string, Value>;
 const INLINE_CHARS = 256_000;
 /** A part is closed once it holds this much. One span can hold about 2M characters. */
 const PART_CHARS = 2_000_000;
+/** The index holds up to this many spans; beyond that they go to pages, read one at a time. */
+const PAGE_SPANS = 5_000;
 
 interface SpanContent {
   input: string | null;
@@ -42,6 +46,8 @@ export interface TraceIndex {
   /** The summary row when the file was written, with its full previews. */
   trace: SpanRow;
   spans: IndexSpan[];
+  /** Pages with more spans, oldest first. A span that is in several places counts as in the last. */
+  pages?: string[];
 }
 
 export class TraceFileError extends Error {}
@@ -57,6 +63,7 @@ function folder(projectId: string, traceId: string): string {
 }
 const indexKey = (projectId: string, traceId: string, file: string) => `${folder(projectId, traceId)}${file}.index.json.gz`;
 const partKey = (projectId: string, traceId: string, part: string) => `${folder(projectId, traceId)}${part}.part.jsonl.gz`;
+const pageKey = (projectId: string, traceId: string, page: string) => `${folder(projectId, traceId)}${page}.page.json.gz`;
 
 async function sha(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -92,9 +99,21 @@ export async function readIndex(bucket: R2Bucket, projectId: string, traceId: st
   return index;
 }
 
+/** All spans of a trace in groups, each span once. Only one group needs to be in memory. */
+export async function* spanGroups(bucket: R2Bucket, index: TraceIndex): AsyncGenerator<IndexSpan[]> {
+  if (!index.pages?.length) return void (yield index.spans);
+  const seen = new Set<string>();
+  const fresh = (spans: IndexSpan[]) => spans.filter((s) => !seen.has(s.span_id) && seen.add(s.span_id));
+  yield fresh(index.spans);
+  for (const page of [...index.pages].reverse()) {
+    yield fresh(JSON.parse(await read(bucket, pageKey(index.project_id, index.trace_id, page), page)) as IndexSpan[]);
+  }
+}
+
 /** One span in full, with the same columns as a row in the store. Null when the trace doesn't have it. */
 export async function readSpan(bucket: R2Bucket, index: TraceIndex, spanId: string): Promise<SpanRow | null> {
-  const entry = index.spans.find((s) => s.span_id === spanId);
+  let entry: IndexSpan | undefined;
+  for await (const group of spanGroups(bucket, index)) if ((entry = group.find((s) => s.span_id === spanId))) break;
   if (!entry) return null;
   const { content, part, ...light } = entry;
   if (content) return { ...(light as SpanRow), ...content };
@@ -116,14 +135,18 @@ export function lightSpan(s: IndexSpan): SpanRow {
 
 /**
  * Builds the files of one trace. Spans added replace those of the same id in `prior`, the trace's
- * current index; the rest of `prior` is kept as it is. Holds at most about one part in memory.
+ * current index; the rest of `prior` is kept as it is. Holds at most about one part and one page
+ * in memory.
  */
 export class TraceFileWriter {
   bytes = 0;
+  /** Ids of the spans added. */
+  readonly added = new Set<string>();
   private readonly spans = new Map<string, IndexSpan>();
   private pending: { entry: IndexSpan; content: SpanContent }[] = [];
   private pendingChars = 0;
   private parts = 0;
+  private readonly pages: string[];
 
   constructor(
     private readonly bucket: R2Bucket,
@@ -131,6 +154,7 @@ export class TraceFileWriter {
     private readonly traceId: string,
     prior: TraceIndex | null,
   ) {
+    this.pages = [...(prior?.pages ?? [])];
     for (const s of prior?.spans ?? []) this.spans.set(s.span_id, s);
   }
 
@@ -139,9 +163,24 @@ export class TraceFileWriter {
     const entry = light as unknown as IndexSpan;
     const content = { input, output, metadata } as SpanContent;
     this.spans.set(entry.span_id, entry);
+    this.added.add(entry.span_id);
     this.pending.push({ entry, content });
     this.pendingChars += (content.input?.length ?? 0) + (content.output?.length ?? 0) + (content.metadata?.length ?? 0);
     if (this.pendingChars >= PART_CHARS) await this.closePart();
+    if (this.spans.size >= PAGE_SPANS) await this.closePage();
+  }
+
+  private async closePage(): Promise<void> {
+    await this.closePart();
+    const text = JSON.stringify(this.sorted());
+    this.spans.clear();
+    const { hash, bytes } = await putVerified(this.bucket, (h) => pageKey(this.projectId, this.traceId, h), text);
+    this.pages.push(hash);
+    this.bytes += bytes;
+  }
+
+  private sorted(): IndexSpan[] {
+    return [...this.spans.values()].sort((a, b) => a.start_ms - b.start_ms || (a.span_id < b.span_id ? -1 : 1));
   }
 
   private async closePart(): Promise<void> {
@@ -162,8 +201,8 @@ export class TraceFileWriter {
       for (const { entry, content } of this.pending) entry.content = content;
       this.pending = [];
     } else await this.closePart();
-    const spans = [...this.spans.values()].sort((a, b) => a.start_ms - b.start_ms || (a.span_id < b.span_id ? -1 : 1));
-    const index: TraceIndex = { v: 1, project_id: this.projectId, trace_id: this.traceId, trace, spans };
+    const index: TraceIndex = { v: 1, project_id: this.projectId, trace_id: this.traceId, trace, spans: this.sorted() };
+    if (this.pages.length > 0) index.pages = this.pages;
     const { hash, bytes } = await putVerified(this.bucket, (h) => indexKey(this.projectId, this.traceId, h), JSON.stringify(index));
     this.bytes += bytes;
     return { file: hash, index };

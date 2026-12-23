@@ -13,6 +13,7 @@ import type { Env } from "../env";
 import { streamOtlpSpans, type OpenBody } from "../otlp/stream";
 import type { IngestMessage, Observation, QueueMessage } from "../types";
 import { loadCustomModels } from "../pricing/custom";
+import { exportStore, importHistory } from "./history";
 import { convertLangfuseBatch } from "./langfuse-batch";
 import { mapSpan } from "./map";
 import { reconcileUploads } from "./reconcile";
@@ -166,6 +167,8 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
     });
     return { ...r };
   }
+  if (msg.kind === "import") return { ...(await importHistory(env, msg)) };
+  if (msg.kind === "export") return { ...(await exportStore(env, msg)) };
   const r = await processIngestMessage(env, msg);
   if (msg.replay) {
     await env.DB.prepare(`UPDATE dead_letters SET status = 'recovered', updated_at = ? WHERE key = ?`).bind(Date.now(), msg.key).run();
@@ -181,8 +184,8 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
  */
 async function handleDeadLetter(env: Env, message: Message<QueueMessage>): Promise<void> {
   const msg = message.body;
-  if (msg.kind === "reprice" || msg.kind === "reconcile") {
-    await alert(env, { name: "maintenance_failed", message: `${msg.kind} failed every retry`, extra: { project: msg.projectId } });
+  if (msg.kind === "reprice" || msg.kind === "reconcile" || msg.kind === "import" || msg.kind === "export") {
+    await alert(env, { name: "maintenance_failed", message: `${msg.kind} failed every retry`, extra: { project: msg.projectId, message: JSON.stringify(msg) } });
     return;
   }
   const now = Date.now();

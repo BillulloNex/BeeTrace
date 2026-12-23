@@ -13,13 +13,33 @@
 import { DurableObject } from "cloudflare:workers";
 import { intVar, type Env } from "../env";
 import type { ObservationPatch, TracePatch } from "../ingest/langfuse-batch";
-import { calculateCost, tokenBuckets, type ModelPrice } from "../pricing/prices";
+import { calculateCost, type ModelPrice } from "../pricing/prices";
 import type { Level, Observation, ObservationType } from "../types";
 import { BUCKET_MS, isSubHour, type Bucket } from "./buckets";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
 import { countTraceNames, type TraceNameCount } from "./trace-names";
 import { alert, errorText } from "../alert";
-import { lightSpan, readIndex, readSpan, TraceFileWriter, type SpanRow, type TraceIndex } from "./trace-files";
+import { lightSpan, readIndex, readSpan, spanGroups, TraceFileWriter, type SpanRow, type TraceIndex } from "./trace-files";
+import {
+  addSums,
+  contribution,
+  CONTRIBUTION_COLUMNS,
+  dimValues,
+  emptyTrace,
+  fullPreviews,
+  mergeIntoTrace,
+  parseJson,
+  PREVIEW_CHARS,
+  ROLLUP_COLUMNS,
+  rollupValues,
+  shortPreview,
+  storedContribution,
+  toTraceRow,
+  type Contribution,
+  type Row,
+  type TraceRow,
+  type UsageSums,
+} from "./summary";
 import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
@@ -40,26 +60,10 @@ const QUIET = HOUR;
 /** Small traces are moved a few at a time, up to this much content together. */
 const MOVE_TOGETHER = 8;
 const MOVE_TOGETHER_CHARS = 4_000_000;
-/** Preview length in the summary row of a moved trace; the file keeps the full preview. */
-const SHORT_PREVIEW_CHARS = 200;
+/** A trace is shown with at most this many spans, the first ones. */
+const TRACE_SPANS = 10_000;
 /** Vectorize refuses more ids than this in one call. */
 const VECTOR_DELETE_BATCH = 100;
-
-type Row = Record<string, SqlStorageValue>;
-
-interface Contribution {
-  hour: number;
-  day: number;
-  model: string;
-  type: string;
-  environment: string;
-  error: number;
-  generation: number;
-  buckets: ReturnType<typeof tokenBuckets>;
-  totalTokens: number;
-  cost: number;
-  dims: [string, string][];
-}
 
 export interface EmbedCandidate {
   spanId: string;
@@ -69,6 +73,33 @@ export interface EmbedCandidate {
   startTime: number;
   text: string;
 }
+
+export interface ImportState {
+  traceId: string;
+  trace: Row | null;
+  /** Names this state; importCommit refuses to write over another one. */
+  token: string;
+  /** Spans in the store itself, without those in the trace's file. */
+  spanIds: string[];
+}
+
+export interface ImportItem {
+  token: string;
+  /** The new summary row, naming the new file. */
+  trace: TraceRow;
+  /** What to add to the totals: key columns as JSON, and the values to add. */
+  rollups: [string, number[]][];
+  dims: [string, number[]][];
+  /** Latest span start. */
+  through: number;
+}
+
+const EXPORTS = {
+  rollups: ["* FROM rollup_hourly", 5_000],
+  traces: ["trace_id, name, start_ms, end_ms, observation_count, error_count, total_tokens, total_cost, file FROM traces", 10_000],
+  spans: ["span_id, trace_id, start_ms, type, total_tokens, total_cost, raw_key FROM observations", 10_000],
+} as const;
+export type ExportTable = keyof typeof EXPORTS;
 
 /** What one round of moving did, for the log. */
 interface MoveRun {
@@ -111,86 +142,10 @@ export interface RollupQuery {
   tzOffsetMin?: number;
 }
 
-const ROLLUP_COLUMNS = [
-  "observations",
-  "errors",
-  "generations",
-  "input_tokens",
-  "output_tokens",
-  "cache_read_tokens",
-  "cache_write_tokens",
-  "reasoning_tokens",
-  "other_tokens",
-  "total_tokens",
-  "cost",
-] as const;
-
 const OBS_LIGHT_COLUMNS = `span_id, trace_id, parent_span_id, name, type, start_ms, end_ms, completion_start_ms,
   environment, release, version, trace_name, user_id, session_id, tags, level, status_message, model,
   model_parameters, usage, cost, cost_source, pricing_tier, total_tokens, total_cost, input_chars, output_chars,
   service_name, scope_name, sdk_name, is_root`;
-
-function contribution(o: {
-  start_ms: number;
-  model: string | null;
-  type: string;
-  environment: string;
-  level: string;
-  usage: Record<string, number>;
-  total_cost: number;
-  user_id: string | null;
-  session_id: string | null;
-  service_name: string | null;
-  name: string;
-}): Contribution {
-  const buckets = tokenBuckets(o.usage);
-  const dims: [string, string][] = [];
-  if (o.user_id) dims.push(["user", o.user_id]);
-  if (o.session_id) dims.push(["session", o.session_id]);
-  if (o.service_name) dims.push(["service", o.service_name]);
-  if (o.type !== "SPAN") dims.push(["name", `${o.type}:${o.name}`]);
-  return {
-    hour: Math.floor(o.start_ms / HOUR) * HOUR,
-    day: Math.floor(o.start_ms / DAY) * DAY,
-    model: o.model ?? "",
-    type: o.type,
-    environment: o.environment,
-    error: o.level === "ERROR" ? 1 : 0,
-    generation: o.type === "GENERATION" ? 1 : 0,
-    buckets,
-    totalTokens: buckets.total,
-    cost: o.total_cost || 0,
-    dims,
-  };
-}
-
-/** The rollup contribution of an observation row as stored (needs the CONTRIBUTION_COLUMNS). */
-function storedContribution(r: Row): Contribution {
-  return contribution({
-    start_ms: Number(r.start_ms),
-    model: (r.model as string | null) ?? null,
-    type: String(r.type),
-    environment: String(r.environment),
-    level: String(r.level),
-    usage: parseJson<Record<string, number>>(r.usage, {}),
-    total_cost: Number(r.total_cost),
-    user_id: (r.user_id as string | null) ?? null,
-    session_id: (r.session_id as string | null) ?? null,
-    service_name: (r.service_name as string | null) ?? null,
-    name: String(r.name),
-  });
-}
-
-const CONTRIBUTION_COLUMNS = "start_ms, model, type, environment, level, usage, total_cost, user_id, session_id, service_name, name";
-
-function parseJson<T>(v: SqlStorageValue | undefined, fallback: T): T {
-  if (typeof v !== "string") return fallback;
-  try {
-    return JSON.parse(v) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 function ftsQuery(q: string): string {
   return q
@@ -202,50 +157,9 @@ function ftsQuery(q: string): string {
     .join(" ");
 }
 
-interface TraceRow {
-  trace_id: string;
-  name: string | null;
-  user_id: string | null;
-  session_id: string | null;
-  tags: string[];
-  environment: string | null;
-  release: string | null;
-  start_ms: number;
-  end_ms: number;
-  observation_count: number;
-  generation_count: number;
-  error_count: number;
-  total_tokens: number;
-  total_cost: number;
-  input_preview: string | null;
-  output_preview: string | null;
-  root_span_id: string | null;
-  service_name: string | null;
-  models: string[];
-  /** The trace's current index file in R2, once it was moved there. */
-  file: string | null;
-}
-
 /** What identifies a stored version of a span: a copy is only good for exactly these. */
 const VERSION_COLUMNS = "rowid AS rid, span_id, hash, total_cost, ingested_ms";
 const versionOf = (rows: Row[]) => rows.map((r) => `${r.rid}|${r.span_id}|${r.hash}|${r.total_cost}|${r.ingested_ms}`).join("\n");
-
-/** A preview for the summary row of a moved trace: the readable start of the text. */
-function shortPreview(text: string | null): string | null {
-  if (text === null || text.length <= SHORT_PREVIEW_CHARS) return text;
-  // Usually JSON that was cut off, so it can't be parsed: take its text values one by one.
-  let out = "";
-  if (/^\s*[[{]/.test(text)) {
-    for (const m of text.matchAll(/(?:"(\w+)"\s*:\s*)?"((?:[^"\\]|\\.)*)(?:"(?!\s*:)|$)/g)) {
-      if (m[1] === "role" || m[1] === "type" || m[1] === "id" || !m[2]) continue;
-      out += `${m[2].replace(/\\[nrt]/g, " ").replace(/\\(["\\/])/g, "$1")} `;
-      if (out.length >= SHORT_PREVIEW_CHARS) break;
-    }
-  }
-  return (out.trim() || text.trim() || text).slice(0, SHORT_PREVIEW_CHARS);
-}
-
-const PREVIEW_CHARS = 2000;
 
 export class ProjectStore extends DurableObject<Env> {
   private readonly sql: SqlStorage;
@@ -402,11 +316,12 @@ export class ProjectStore extends DurableObject<Env> {
     );
 
     const ids = [...new Set(observations.map((o) => o.traceId))];
+    const wanted = new Set(observations.map((o) => o.spanId));
     for (let attempt = 0; ; attempt++) {
       // Spans can arrive for a trace that was moved to R2 (late, or delivered again): what is there
       // counts as stored. If the trace moves while its file is read, read it again.
       const files = this.traceFiles(ids);
-      const moved = await this.movedSpans(files);
+      const moved = await this.movedSpans(files, wanted);
       const result: IngestResult = { inserted: 0, updated: 0, unchanged: 0, embed: [] };
       const done = this.ctx.storage.transactionSync(() => {
         const now = this.traceFiles(ids);
@@ -445,10 +360,14 @@ export class ProjectStore extends DurableObject<Env> {
     return out;
   }
 
-  /** The spans in those files, by span id. Throws when one can't be read, so the upload is retried. */
-  private async movedSpans(files: Map<string, string>): Promise<Map<string, SpanRow>> {
+  /** These spans as they are in those files. Throws when one can't be read, so the upload is retried. */
+  private async movedSpans(files: Map<string, string>, spanIds: Set<string>): Promise<Map<string, SpanRow>> {
     const out = new Map<string, SpanRow>();
-    for (const [traceId, file] of files) for (const s of (await this.readTraceFile(traceId, file)).spans) out.set(s.span_id, lightSpan(s));
+    for (const [traceId, file] of files) {
+      for await (const group of spanGroups(this.env.TRACES!, await this.readTraceFile(traceId, file))) {
+        for (const s of group) if (spanIds.has(s.span_id)) out.set(s.span_id, lightSpan(s));
+      }
+    }
     return out;
   }
 
@@ -686,7 +605,7 @@ export class ProjectStore extends DurableObject<Env> {
       name: o.name,
     });
     this.applyContribution(next, 1);
-    this.mergeIntoTrace(trace, o, next);
+    mergeIntoTrace(trace, o, next);
     return existing ? "updated" : "inserted";
   }
 
@@ -704,116 +623,44 @@ export class ProjectStore extends DurableObject<Env> {
   }
 
   private applyContribution(c: Contribution, sign: 1 | -1): void {
-    const b = c.buckets;
-    const values = [1, c.error, c.generation, b.input, b.output, b.cacheRead, b.cacheWrite, b.reasoning, b.other, c.totalTokens, c.cost].map(
-      (v) => v * sign,
-    );
+    this.addRollup([c.hour, c.model, c.type, c.environment], rollupValues(c).map((v) => v * sign));
+    for (const [dim, value] of c.dims) {
+      this.addDim([c.day, dim, value], dimValues(c).map((v) => v * sign));
+    }
+  }
+
+  private addRollup(key: SqlStorageValue[], values: number[]): void {
     this.sql.exec(
       `INSERT INTO rollup_hourly (hour, model, type, environment, ${ROLLUP_COLUMNS.join(", ")})
        VALUES (?, ?, ?, ?, ${ROLLUP_COLUMNS.map(() => "?").join(", ")})
        ON CONFLICT(hour, model, type, environment) DO UPDATE SET
        ${ROLLUP_COLUMNS.map((col) => `${col} = ${col} + excluded.${col}`).join(", ")}`,
-      c.hour,
-      c.model,
-      c.type,
-      c.environment,
+      ...key,
       ...values,
     );
-    for (const [dim, value] of c.dims) {
-      this.sql.exec(
-        `INSERT INTO rollup_daily_dim (day, dim, value, observations, generations, errors, total_tokens, cost)
+  }
+
+  /** `values`: observations, generations, errors, total tokens, cost. */
+  private addDim(key: SqlStorageValue[], values: number[]): void {
+    this.sql.exec(
+      `INSERT INTO rollup_daily_dim (day, dim, value, observations, generations, errors, total_tokens, cost)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(day, dim, value) DO UPDATE SET
            observations = observations + excluded.observations, generations = generations + excluded.generations,
            errors = errors + excluded.errors, total_tokens = total_tokens + excluded.total_tokens,
            cost = cost + excluded.cost`,
-        c.day,
-        dim,
-        value,
-        sign,
-        c.generation * sign,
-        c.error * sign,
-        c.totalTokens * sign,
-        c.cost * sign,
+        ...key,
+        ...values,
       );
-    }
   }
 
   private loadTrace(traceId: string, cache: Map<string, TraceRow>): TraceRow {
     const cached = cache.get(traceId);
     if (cached) return cached;
     const row = this.sql.exec(`SELECT * FROM traces WHERE trace_id = ?`, traceId).toArray()[0];
-    const t: TraceRow = row
-      ? {
-          trace_id: traceId,
-          name: (row.name as string | null) ?? null,
-          user_id: (row.user_id as string | null) ?? null,
-          session_id: (row.session_id as string | null) ?? null,
-          tags: parseJson<string[]>(row.tags, []),
-          environment: (row.environment as string | null) ?? null,
-          release: (row.release as string | null) ?? null,
-          start_ms: Number(row.start_ms),
-          end_ms: Number(row.end_ms),
-          observation_count: Number(row.observation_count),
-          generation_count: Number(row.generation_count),
-          error_count: Number(row.error_count),
-          total_tokens: Number(row.total_tokens),
-          total_cost: Number(row.total_cost),
-          input_preview: (row.input_preview as string | null) ?? null,
-          output_preview: (row.output_preview as string | null) ?? null,
-          root_span_id: (row.root_span_id as string | null) ?? null,
-          service_name: (row.service_name as string | null) ?? null,
-          models: parseJson<string[]>(row.models, []),
-          file: (row.file as string | null) ?? null,
-        }
-      : {
-          trace_id: traceId,
-          name: null,
-          user_id: null,
-          session_id: null,
-          tags: [],
-          environment: null,
-          release: null,
-          start_ms: Number.POSITIVE_INFINITY,
-          end_ms: 0,
-          observation_count: 0,
-          generation_count: 0,
-          error_count: 0,
-          total_tokens: 0,
-          total_cost: 0,
-          input_preview: null,
-          output_preview: null,
-          root_span_id: null,
-          service_name: null,
-          models: [],
-          file: null,
-        };
+    const t = row ? toTraceRow(row) : emptyTrace(traceId);
     cache.set(traceId, t);
     return t;
-  }
-
-  private mergeIntoTrace(t: TraceRow, o: Observation, c: Contribution): void {
-    t.observation_count += 1;
-    t.generation_count += c.generation;
-    t.error_count += c.error;
-    t.total_tokens += c.totalTokens;
-    t.total_cost += c.cost;
-    t.start_ms = Math.min(t.start_ms, o.startTime);
-    t.end_ms = Math.max(t.end_ms, o.endTime ?? o.startTime);
-    if (o.traceName) t.name = o.traceName;
-    else if (!t.name && o.isRoot) t.name = o.name;
-    t.user_id ??= o.userId;
-    t.session_id ??= o.sessionId;
-    if (!t.environment || (t.environment === "default" && o.environment !== "default")) t.environment = o.environment;
-    t.release ??= o.release;
-    t.service_name ??= o.serviceName;
-    for (const tag of o.tags) if (!t.tags.includes(tag)) t.tags.push(tag);
-    if (o.model && !t.models.includes(o.model)) t.models.push(o.model);
-    if (o.isRoot) t.root_span_id = o.spanId;
-    if (o.traceInput) t.input_preview = o.traceInput.slice(0, PREVIEW_CHARS);
-    else if (!t.input_preview && o.isRoot && o.input) t.input_preview = o.input.slice(0, PREVIEW_CHARS);
-    if (o.traceOutput) t.output_preview = o.traceOutput.slice(0, PREVIEW_CHARS);
-    else if (o.isRoot && o.output) t.output_preview = o.output.slice(0, PREVIEW_CHARS);
   }
 
   private writeTrace(t: TraceRow): void {
@@ -915,33 +762,25 @@ export class ProjectStore extends DurableObject<Env> {
   /** A trace and its spans, from the store, R2 or both. `fileError` says when the R2 part can't be read. */
   async getTrace(traceId: string): Promise<{ trace: Row | null; observations: Row[]; fileError?: string }> {
     const trace = this.sql.exec(`SELECT * FROM traces WHERE trace_id = ?`, traceId).toArray()[0] ?? null;
-    const observations = this.sql
-      .exec(`SELECT ${OBS_LIGHT_COLUMNS} FROM observations WHERE trace_id = ? ORDER BY start_ms LIMIT 10000`, traceId)
+    let observations = this.sql
+      .exec(`SELECT ${OBS_LIGHT_COLUMNS} FROM observations WHERE trace_id = ? ORDER BY start_ms LIMIT ${TRACE_SPANS}`, traceId)
       .toArray();
     if (!trace?.file) return { trace, observations };
     try {
       const index = await this.readTraceFile(traceId, String(trace.file));
       const here = new Set(observations.map((o) => o.span_id));
-      for (const s of index.spans) {
-        if (here.has(s.span_id)) continue;
-        const { hash: _h, raw_key: _r, ingested_ms: _i, ...light } = lightSpan(s);
-        observations.push(light);
+      for await (const group of spanGroups(this.env.TRACES!, index)) {
+        for (const s of group) {
+          if (here.has(s.span_id)) continue;
+          const { hash: _h, raw_key: _r, ingested_ms: _i, ...light } = lightSpan(s);
+          observations.push(light);
+        }
+        observations = observations.sort((a, b) => Number(a.start_ms) - Number(b.start_ms)).slice(0, TRACE_SPANS);
       }
-      observations.sort((a, b) => Number(a.start_ms) - Number(b.start_ms));
-      return { trace: { ...trace, ...this.fullPreviews(trace, index) }, observations: observations.slice(0, 10_000) };
+      return { trace: { ...trace, ...fullPreviews(trace, index) }, observations };
     } catch (err) {
       return { trace, observations, fileError: errorText(err) };
     }
-  }
-
-  /** The previews as they were before the summary row was shortened, unless they changed since. */
-  private fullPreviews(trace: Row, index: TraceIndex): { input_preview: string | null; output_preview: string | null } {
-    const pick = (column: "input_preview" | "output_preview") => {
-      const now = (trace[column] as string | null) ?? null;
-      const full = (index.trace[column] as string | null) ?? null;
-      return now === shortPreview(full) ? full : now;
-    };
-    return { input_preview: pick("input_preview"), output_preview: pick("output_preview") };
   }
 
   /** One span in full. A span that was moved to R2 is only found with its trace id. */
@@ -1066,8 +905,7 @@ export class ProjectStore extends DurableObject<Env> {
       const k = groupBy === "model" ? c.model : groupBy === "type" ? c.type : groupBy === "environment" ? c.environment : "";
       const id = `${bucket}|${k}`;
       const acc = merged.get(id) ?? (Object.fromEntries([["bucket", bucket], ["key", k], ...ROLLUP_COLUMNS.map((col) => [col, 0])]) as Row);
-      const b = c.buckets;
-      const add = [1, c.error, c.generation, b.input, b.output, b.cacheRead, b.cacheWrite, b.reasoning, b.other, c.totalTokens, c.cost];
+      const add = rollupValues(c);
       ROLLUP_COLUMNS.forEach((col, i) => (acc[col] = Number(acc[col] ?? 0) + (add[i] ?? 0)));
       merged.set(id, acc);
     }
@@ -1521,9 +1359,8 @@ export class ProjectStore extends DurableObject<Env> {
       await writer.add((await this.fullRow(row)) as SpanRow);
     }
     const { file: _f, updated_ms: _u, ...kept } = trace;
-    const { file, index } = await writer.finish({ ...kept, ...(prior && this.fullPreviews(trace, prior)) } as SpanRow);
-    const written = new Set(index.spans.map((s) => s.span_id));
-    if (rows.some((r) => !written.has(String(r.span_id)))) throw new Error("the file does not hold every span");
+    const { file } = await writer.finish({ ...kept, ...(prior && fullPreviews(trace, prior)) } as SpanRow);
+    if (rows.some((r) => !writer.added.has(String(r.span_id)))) throw new Error("the file does not hold every span");
 
     if (mode === "move") {
       const moved = this.ctx.storage.transactionSync(() => {
@@ -1560,6 +1397,55 @@ export class ProjectStore extends DurableObject<Env> {
     run.spans += rows.length;
     run.bytes += writer.bytes;
     run.through = Math.max(run.through, through);
+  }
+
+  // ---------------------------------------------------------------- history import and checks
+
+  /** What the store has of these traces, before history is added to them (src/ingest/history.ts). */
+  async importState(traceIds: string[]): Promise<ImportState[]> {
+    return traceIds.map((id) => {
+      const { trace, rows, token } = this.traceVersion(id);
+      return { traceId: id, trace, token, spanIds: rows.map((r) => String(r.span_id)) };
+    });
+  }
+
+  private traceVersion(traceId: string): { trace: Row | null; rows: Row[]; token: string } {
+    const trace = this.sql.exec(`SELECT * FROM traces WHERE trace_id = ?`, traceId).toArray()[0] ?? null;
+    const rows = this.sql.exec(`SELECT ${VERSION_COLUMNS} FROM observations WHERE trace_id = ? ORDER BY rowid`, traceId).toArray();
+    return { trace, rows, token: fnv1a(JSON.stringify([trace, versionOf(rows)])) };
+  }
+
+  /**
+   * Adds imported history: its spans are already in trace files, so this writes the summary rows and
+   * the totals. A trace that changed since importState is left out, and the caller tries it again.
+   */
+  async importCommit(projectId: string, items: ImportItem[]): Promise<{ added: number }> {
+    if (!this.getMeta("project_id")) this.setMeta("project_id", projectId);
+    return this.ctx.storage.transactionSync(() => {
+      let added = 0;
+      let through = Number(this.getMeta("moved_through_ms") ?? 0);
+      const rollups: UsageSums = new Map();
+      const dims: UsageSums = new Map();
+      for (const item of items) {
+        if (this.traceVersion(item.trace.trace_id).token !== item.token) continue;
+        this.writeTrace(item.trace);
+        for (const [key, values] of item.rollups) addSums(rollups, key, values);
+        for (const [key, values] of item.dims) addSums(dims, key, values);
+        through = Math.max(through, item.through);
+        added++;
+      }
+      for (const [key, values] of rollups) this.addRollup(JSON.parse(key), values);
+      for (const [key, values] of dims) this.addDim(JSON.parse(key), values);
+      this.setMeta("moved_through_ms", String(through));
+      return { added };
+    });
+  }
+
+  /** A page of what the store counts and holds, to check it from outside (message kind "export"). */
+  async exportPage(table: ExportTable, after: number): Promise<{ rows: Row[]; next: number | null }> {
+    const [query, limit] = EXPORTS[table];
+    const rows = this.sql.exec(`SELECT rowid AS rid, ${query} WHERE rowid > ? ORDER BY rowid LIMIT ${limit}`, after).toArray();
+    return { rows, next: rows.length === limit ? Number(rows[rows.length - 1]!.rid) : null };
   }
 
   /** What the dashboard gets for a trace and some of its spans, in a form that can be compared. */

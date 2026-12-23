@@ -89,7 +89,11 @@ export type MaintenanceMessage =
   /** Prices calls that were stored with no price (see ProjectStore.reprice). */
   | { kind: "reprice"; projectId: string; models: string[] }
   /** Re-queues uploads received in [from, to) that left no spans in the project store. */
-  | { kind: "reconcile"; projectId: string; from: number; to: number; dryRun?: boolean };
+  | { kind: "reconcile"; projectId: string; from: number; to: number; dryRun?: boolean }
+  /** Adds history from another system (src/ingest/history.ts). One gzip member of `key` in TRACES. */
+  | { kind: "import"; projectId: string; key: string; offset: number; length: number; result: string }
+  /** Writes what the project store counts and holds to `prefix` in TRACES, to check it from outside. */
+  | { kind: "export"; projectId: string; prefix: string; tables: ("rollups" | "traces" | "spans")[] };
 
 export type QueueMessage = IngestMessage | MaintenanceMessage;
 
