@@ -13,8 +13,14 @@ import type { Env } from "../env";
 import { isJsonContentType } from "../otlp/decode";
 import type { IngestMessage } from "../types";
 import { mirror } from "./mirror";
+import { storeBody } from "./raw-body";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+/**
+ * The batch API answers per event, so its body has to be parsed in memory here and in the consumer.
+ * Langfuse itself accepts 4.5 MB; more than this is refused instead of running out of memory.
+ */
+const MAX_BATCH_BYTES = 10 * 1024 * 1024;
 
 export function rawKey(projectId: string, now: Date, json: boolean, suffix = ""): string {
   const y = now.getUTCFullYear();
@@ -46,18 +52,26 @@ export async function handleOtlpTraces(c: Context<{ Bindings: Env }>): Promise<R
 
   const declared = Number(c.req.header("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) return otlpResponse(c, json, 413, "payload too large");
-  const body = new Uint8Array(await c.req.arrayBuffer());
-  if (body.byteLength === 0) return otlpResponse(c, json);
-  if (body.byteLength > MAX_BODY_BYTES) return otlpResponse(c, json, 413, "payload too large");
-
   const now = new Date();
   const key = rawKey(projectId, now, json);
   const contentEncoding = c.req.header("content-encoding") ?? null;
-  mirror(c, "/api/public/otel/v1/traces", body, contentType, contentEncoding);
-  await c.env.RAW.put(key, body, {
-    httpMetadata: { contentType, contentEncoding: contentEncoding ?? undefined },
-    customMetadata: { projectId },
-  });
+  const stored = await storeBody(
+    c.env.RAW,
+    key,
+    c.req.raw.body,
+    { httpMetadata: { contentType, contentEncoding: contentEncoding ?? undefined }, customMetadata: { projectId } },
+    MAX_BODY_BYTES,
+  );
+  if (stored.status === "empty") return otlpResponse(c, json);
+  if (stored.status === "too_large") return otlpResponse(c, json, 413, "payload too large");
+  // A body too big to keep in memory is streamed to the mirror from R2 instead.
+  mirror(
+    c,
+    "/api/public/otel/v1/traces",
+    stored.bytes ?? (async () => (await c.env.RAW.get(key))?.body ?? null),
+    contentType,
+    contentEncoding,
+  );
   const message: IngestMessage = { kind: "otlp", projectId, key, contentType, contentEncoding, receivedAt: now.getTime() };
   await c.env.INGEST_QUEUE.send(message, { contentType: "json" });
   return otlpResponse(c, json);
@@ -72,8 +86,9 @@ export async function handleLangfuseIngestion(c: Context<{ Bindings: Env }>): Pr
   if (!projectId) {
     return c.json({ message: "Invalid credentials. Use HTTP Basic auth with your public and secret key." }, 401);
   }
+  if (Number(c.req.header("content-length") ?? "0") > MAX_BATCH_BYTES) return c.json({ message: "payload too large" }, 413);
   const text = await c.req.text();
-  if (text.length > MAX_BODY_BYTES) return c.json({ message: "payload too large" }, 413);
+  if (text.length > MAX_BATCH_BYTES) return c.json({ message: "payload too large" }, 413);
   let ids: string[];
   try {
     const parsed = JSON.parse(text) as { batch?: { id?: unknown }[] };

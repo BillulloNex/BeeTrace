@@ -33,7 +33,12 @@ function env() {
     touched,
     signals,
     ADMIN_PASSWORD: "admin-pw",
-    DB: { prepare: () => ({ all: async () => ({ results: projects }) }) },
+    DB: {
+      prepare: (sql: string) => {
+        const all = async () => ({ results: /dead_letters/.test(sql) ? [] : projects });
+        return { all, bind: () => ({ all }) };
+      },
+    },
     PROJECT: {
       idFromName: (id: string) => {
         touched.push(id);

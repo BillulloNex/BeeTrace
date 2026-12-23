@@ -68,6 +68,16 @@ export interface RollupRow extends RollupNumbers {
   key: string;
 }
 
+/** An upload that failed every retry (its traces are missing or incomplete). */
+export interface DeadLetter {
+  key: string;
+  project_id: string;
+  status: "open" | "replaying";
+  error: string | null;
+  first_seen: number;
+  updated_at: number;
+}
+
 export interface ProjectRef {
   id: string;
   name: string;
@@ -296,6 +306,8 @@ export const api = {
       `/api/projects/${encodeURIComponent(id)}/keys/${encodeURIComponent(publicKey)}`,
     ),
 
+  deadLetters: () => request<{ data: DeadLetter[] }>("GET", "/api/dead-letters"),
+  replayDeadLetters: () => request<{ queued: number }>("POST", "/api/dead-letters/replay", { all: true }),
 };
 
 export function parseJsonSafe<T>(v: string | null | undefined, fallback: T): T {

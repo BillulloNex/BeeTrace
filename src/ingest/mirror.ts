@@ -31,7 +31,8 @@ export function shouldMirror(env: Env, authorization: string | undefined): boole
 export function mirror(
   c: Context<{ Bindings: Env }>,
   path: string,
-  body: Uint8Array | string,
+  /** The body, or a function that opens it as a stream (large uploads, read back from R2). */
+  body: Uint8Array | string | (() => Promise<ReadableStream | null>),
   contentType: string,
   contentEncoding: string | null,
 ): void {
@@ -48,7 +49,13 @@ export function mirror(
   c.req.raw.headers.forEach((value, name) => {
     if (name.toLowerCase().startsWith("x-langfuse-")) headers[name.toLowerCase()] = value;
   });
-  const task = fetch(target, { method: "POST", headers, body })
+  const send = async () => {
+    if (typeof body !== "function") return fetch(target, { method: "POST", headers, body });
+    const stream = await body();
+    if (!stream) throw new Error("stored upload not found");
+    return fetch(target, { method: "POST", headers, body: stream, duplex: "half" } as RequestInit);
+  };
+  const task = send()
     .then(async (res) => {
       if (!res.ok) console.error(`mirror ${target} -> HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
     })

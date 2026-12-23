@@ -84,6 +84,15 @@ export interface TokenBuckets {
   total: number;
 }
 
+/** Work on data that is already stored, sent through the ingest queue so it is retried and alerted on. */
+export type MaintenanceMessage =
+  /** Prices calls that were stored with no price (see ProjectStore.reprice). */
+  | { kind: "reprice"; projectId: string; models: string[] }
+  /** Re-queues uploads received in [from, to) that left no spans in the project store. */
+  | { kind: "reconcile"; projectId: string; from: number; to: number; dryRun?: boolean };
+
+export type QueueMessage = IngestMessage | MaintenanceMessage;
+
 export interface IngestMessage {
   /** Payload format; absent means OTLP (messages queued before batch ingestion existed). */
   kind?: "otlp" | "langfuse-batch";
@@ -92,4 +101,6 @@ export interface IngestMessage {
   contentType: string;
   contentEncoding: string | null;
   receivedAt: number;
+  /** Queued again on purpose: the outcome is reported, and a dead letter for it is closed. */
+  replay?: boolean;
 }

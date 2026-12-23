@@ -4,8 +4,10 @@ import type { Env } from "./env";
 import { handleQueue } from "./ingest/consumer";
 import { handleLangfuseIngestion, handleOtlpTraces } from "./ingest/http";
 import { handleMcp } from "./mcp/server";
+import { alert, errorText } from "./alert";
+import { hourlyUpkeep } from "./watch/upkeep";
 import { syncAnthropicUsage } from "./sync/anthropic";
-import type { IngestMessage } from "./types";
+import type { QueueMessage } from "./types";
 
 export { ProjectStore } from "./store/project";
 
@@ -36,10 +38,11 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  async queue(batch: MessageBatch<IngestMessage>, env: Env) {
+  async queue(batch: MessageBatch<QueueMessage>, env: Env) {
     await handleQueue(batch, env);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(hourlyUpkeep(env).catch((err) => alert(env, { name: "upkeep_failed", message: errorText(err) })));
     if (!env.ANTHROPIC_ADMIN_KEY) return;
     ctx.waitUntil(
       syncAnthropicUsage(env).then(
@@ -48,4 +51,4 @@ export default {
       ),
     );
   },
-} satisfies ExportedHandler<Env, IngestMessage>;
+} satisfies ExportedHandler<Env, QueueMessage>;

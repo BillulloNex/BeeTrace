@@ -41,6 +41,7 @@ import {
 } from "../catalyst/sidebar";
 import { SidebarLayout } from "../catalyst/sidebar-layout";
 import { Logo } from "./Logo";
+import { LostUploads } from "./lost-uploads";
 
 export function useProjects() {
   return useQuery({ queryKey: ["projects"], queryFn: api.projects, staleTime: 60_000 });
@@ -265,6 +266,7 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
         </Sidebar>
       }
     >
+      <LostUploads />
       {children}
     </SidebarLayout>
   );

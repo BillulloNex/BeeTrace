@@ -12,6 +12,9 @@ const WIRE_FIXED64 = 1;
 const WIRE_LEN = 2;
 const WIRE_FIXED32 = 5;
 
+/** 1M characters take at most 3M bytes; the margin allows for JSON whitespace and escapes. */
+const MAX_STRING_BYTES = 6_000_000;
+
 const utf8 = new TextDecoder("utf-8");
 
 class Reader {
@@ -89,7 +92,9 @@ class Reader {
   }
 
   string(): string {
-    return utf8.decode(this.bytes());
+    const bytes = this.bytes();
+    // Every use of a text cuts it to 1M characters or less, so the rest of a huge one isn't decoded.
+    return utf8.decode(bytes.length > MAX_STRING_BYTES ? bytes.subarray(0, MAX_STRING_BYTES) : bytes);
   }
 
   sub(): Reader {
@@ -329,6 +334,24 @@ function decodeResourceSpans(r: Reader): OtlpResourceSpans {
   }
   return rs;
 }
+
+/** Decodes one Resource message. */
+export function decodeResourceBytes(buf: Uint8Array): Attributes {
+  const r = new Reader(buf);
+  const attributes: Attributes = {};
+  while (!r.done) {
+    const [field, wt] = r.tag();
+    if (field === 1) addAttribute(attributes, r.sub());
+    else r.skip(wt);
+  }
+  return attributes;
+}
+
+/** Decodes one InstrumentationScope message. */
+export const decodeScopeBytes = (buf: Uint8Array): OtlpScope => decodeScope(new Reader(buf));
+
+/** Decodes one Span message. */
+export const decodeSpanBytes = (buf: Uint8Array): OtlpSpan => decodeSpan(new Reader(buf));
 
 /** Decodes a binary ExportTraceServiceRequest. */
 export function decodeTraceRequest(buf: Uint8Array): OtlpResourceSpans[] {

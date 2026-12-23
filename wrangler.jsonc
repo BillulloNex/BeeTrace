@@ -5,6 +5,8 @@
   "compatibility_date": "2026-11-25",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  // Decoding a 60 MB upload takes more than the default 30 s of CPU.
+  "limits": { "cpu_ms": 300000 },
   "workers_dev": true,
   "routes": [{ "pattern": "trace.beenex.company", "custom_domain": true }],
 
@@ -33,10 +35,19 @@
     "consumers": [
       {
         "queue": "langflare-ingest",
-        "max_batch_size": 10,
-        "max_batch_timeout": 2,
+        // One upload per invocation: a failure (above all running out of memory) uses up the
+        // retries of that upload only, never of others that happened to be in the same batch.
+        "max_batch_size": 1,
+        "max_concurrency": 10,
         "max_retries": 8,
         "dead_letter_queue": "langflare-ingest-dlq"
+      },
+      {
+        // Records and reports uploads that failed every retry (src/ingest/consumer.ts).
+        "queue": "langflare-ingest-dlq",
+        "max_batch_size": 1,
+        "max_concurrency": 1,
+        "max_retries": 10
       }
     ]
   },
@@ -54,6 +65,11 @@
 
   "vars": {
     "HOT_DAYS": "14",
+    // "on" permanently deletes spans older than HOT_DAYS. Keep it off until the archive is on and
+    // checked against the stores (README, "Long-term archive").
+    "RETENTION_DELETE": "off",
+    // Operational alerts go to BeeLogs (send-only address, not a secret).
+    "ALERT_DSN": "https://e232190271a4b168e4b39480ab03c9b3@logs.beenex.company/7",
     "VECTOR_DAYS": "30",
     "EMBED_MODEL": "@cf/google/embeddinggemma-2",
     "EMBED_DIMS": "256",

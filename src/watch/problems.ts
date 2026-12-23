@@ -23,7 +23,8 @@ export type ProblemKind =
   | "costlier"
   | "heavier"
   | "went_quiet"
-  | "unpriced_model";
+  | "unpriced_model"
+  | "lost_upload";
 
 export interface Problem {
   kind: ProblemKind;
@@ -261,6 +262,24 @@ export function findProblems(s: Signals, t: Thresholds = DEFAULT_THRESHOLDS): Pr
   return problems.sort(
     (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || b.count - a.count || (b.lastSeenMs ?? 0) - (a.lastSeenMs ?? 0),
   );
+}
+
+/** Uploads of a project that could not be ingested, as one problem. */
+export function lostUploads(rows: { first_seen: number; updated_at: number; error: string | null }[]): Problem[] {
+  if (rows.length === 0) return [];
+  return [
+    {
+      kind: "lost_upload",
+      severity: "high",
+      title: `${rows.length} upload${rows.length === 1 ? "" : "s"} could not be stored`,
+      detail: `Their traces are missing or incomplete. Last error: ${rows[0]!.error ?? "unknown"}. The dashboard can replay them for 30 days.`,
+      name: null,
+      sampleTraceId: null,
+      firstSeenMs: Math.min(...rows.map((r) => r.first_seen)),
+      lastSeenMs: Math.max(...rows.map((r) => r.updated_at)),
+      count: rows.length,
+    },
+  ];
 }
 
 /** p95 of a list of numbers (nearest rank); 0 for an empty list. */

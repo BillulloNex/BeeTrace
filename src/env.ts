@@ -1,4 +1,4 @@
-import type { IngestMessage } from "./types";
+import type { QueueMessage } from "./types";
 import type { ProjectStore } from "./store/project";
 
 /** Minimal Pipelines stream binding surface (Basin Pipelines). */
@@ -9,7 +9,7 @@ export interface PipelineBinding {
 export interface Env {
   DB: D1Database;
   RAW: R2Bucket;
-  INGEST_QUEUE: Queue<IngestMessage>;
+  INGEST_QUEUE: Queue<QueueMessage>;
   PROJECT: DurableObjectNamespace<ProjectStore>;
   AI?: Ai;
   VECTORS?: VectorizeIndex;
@@ -26,6 +26,14 @@ export interface Env {
   /** Langfuse mirror: forward ingest requests for these public keys (comma separated) to MIRROR_BASE_URL. */
   MIRROR_BASE_URL?: string;
   MIRROR_PUBLIC_KEYS?: string;
+
+  /** Sentry-protocol DSN (BeeLogs) that operational alerts go to. Send-only, so not a secret. */
+  ALERT_DSN?: string;
+  /**
+   * "on" lets the daily cleanup delete spans older than HOT_DAYS. Anything else keeps everything.
+   * Only turn it on once the archive holds the data (see README, "Long-term archive").
+   */
+  RETENTION_DELETE?: string;
 
   /** Secrets */
   ADMIN_PASSWORD?: string;

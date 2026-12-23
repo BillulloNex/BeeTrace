@@ -16,6 +16,8 @@ import type { Level, Observation, ObservationType } from "../types";
 import { BUCKET_MS, isSubHour, type Bucket } from "./buckets";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
 import { countTraceNames, type TraceNameCount } from "./trace-names";
+import { alert, errorText } from "../alert";
+import { encodeArchiveRecord } from "../ingest/archive";
 import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
@@ -23,6 +25,16 @@ const DAY = 86_400_000;
 /** Ranges up to this long are counted exactly from observations in dimTop (rollups are per day). */
 const EXACT_DIM_SPAN_MS = 2 * DAY;
 const SCHEMA_VERSION = 1;
+
+/** Alarm pacing. New spans reach the archive within about ARCHIVE_DELAY. */
+const ARCHIVE_DELAY = 30_000;
+const RETENTION_EVERY = 6 * HOUR;
+/** How long one alarm run keeps working before it hands over to the next one. */
+const ALARM_BUDGET = 60_000;
+/** Bytes per archive request (Pipelines allows 5 MB). */
+const ARCHIVE_SEND_BYTES = 4_500_000;
+/** Vectorize refuses more ids than this in one call. */
+const VECTOR_DELETE_BATCH = 100;
 
 type Row = Record<string, SqlStorageValue>;
 
@@ -203,6 +215,11 @@ export class ProjectStore extends DurableObject<Env> {
 
   private migrate(): void {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`);
+    // Spans still to be archived. Side tables instead of columns: adding an index to a multi-GB
+    // observations table could outlast the time a Durable Object has to start.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS archive_outbox (rid INTEGER PRIMARY KEY, v INTEGER NOT NULL)`);
+    // Search vectors of deleted spans, still to be removed from Vectorize.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS vector_deletes (span_id TEXT PRIMARY KEY)`);
     const row = this.sql.exec(`SELECT value FROM meta WHERE key = 'schema_version'`).toArray()[0];
     const version = row ? Number(row.value) : 0;
     if (version >= SCHEMA_VERSION) return;
@@ -328,6 +345,7 @@ export class ProjectStore extends DurableObject<Env> {
 
   async ingest(projectId: string, observations: Observation[]): Promise<IngestResult> {
     if (!this.getMeta("project_id")) this.setMeta("project_id", projectId);
+    this.startArchive();
 
     // Async work (hashing, compression) happens before the synchronous transaction.
     const prepared = await Promise.all(
@@ -356,10 +374,20 @@ export class ProjectStore extends DurableObject<Env> {
       for (const t of traces.values()) this.writeTrace(t);
     });
 
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + HOUR);
-    }
+    await this.alarmWithin(this.env.ARCHIVE ? ARCHIVE_DELAY : HOUR);
     return result;
+  }
+
+  /** Makes sure an alarm runs within `ms`. Also restarts one that Cloudflare gave up retrying. */
+  private async alarmWithin(ms: number): Promise<void> {
+    const at = Date.now() + ms;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Called hourly for every project, so one without traffic is cleaned up and archived too. */
+  async keepAlarm(): Promise<void> {
+    await this.alarmWithin(RETENTION_EVERY);
   }
 
   /**
@@ -473,12 +501,14 @@ export class ProjectStore extends DurableObject<Env> {
     const existing = this.sql
       .exec(
         `SELECT rowid AS rid, hash, trace_id, type, model, environment, start_ms, end_ms, level, usage, total_cost,
-                total_tokens, user_id, session_id, service_name, name
+                total_tokens, user_id, session_id, service_name, name, ingested_ms
          FROM observations WHERE span_id = ?`,
         o.spanId,
       )
       .toArray()[0];
     if (existing && existing.hash === hash) return "unchanged";
+    // An upload that was delayed or replayed must not replace a newer version of the span.
+    if (existing && Number(existing.ingested_ms) > o.ingestedAt) return "unchanged";
 
     const trace = this.loadTrace(o.traceId, traces);
     if (existing) {
@@ -560,6 +590,7 @@ export class ProjectStore extends DurableObject<Env> {
       ? Number(existing.rid)
       : Number(this.sql.exec(`SELECT rowid AS rid FROM observations WHERE span_id = ?`, o.spanId).one().rid);
     this.indexText(rowid, o, existing !== undefined);
+    this.queueForArchive(rowid);
 
     const next = contribution({
       start_ms: o.startTime,
@@ -1124,50 +1155,274 @@ export class ProjectStore extends DurableObject<Env> {
     };
   }
 
+  // ---------------------------------------------------------------- maintenance
+
+  /** R2 keys of the uploads that spans came from, a page of spans at a time. */
+  async rawKeys(afterRowid: number, limit: number): Promise<{ keys: string[]; next: number | null }> {
+    const rows = this.sql.exec(`SELECT rowid AS rid, raw_key FROM observations WHERE rowid > ? ORDER BY rowid LIMIT ?`, afterRowid, limit).toArray();
+    const keys = new Set<string>();
+    for (const r of rows) if (r.raw_key !== null) keys.add(String(r.raw_key));
+    return { keys: [...keys], next: rows.length === limit ? Number(rows[rows.length - 1]!.rid) : null };
+  }
+
+  /**
+   * Prices calls to `models` that were stored with no price, for when a model's price arrived after
+   * its first calls. Calls that already have a cost, sent or calculated, are left alone. Rollups and
+   * traces move by exactly the added cost. Safe to repeat.
+   */
+  async reprice(
+    models: string[],
+    customModels: ModelPrice[] = [],
+  ): Promise<{ candidates: number; repriced: number; stillUnpriced: number; costAdded: number }> {
+    const result = { candidates: 0, repriced: 0, stillUnpriced: 0, costAdded: 0 };
+    if (models.length === 0) return result;
+    this.startArchive();
+    let after = 0;
+    for (;;) {
+      const rows = this.sql
+        .exec(
+          `SELECT rowid AS rid, trace_id, model_parameters, metadata, ${CONTRIBUTION_COLUMNS} FROM observations
+           WHERE rowid > ? AND model IN (${models.map(() => "?").join(",")}) AND cost_source IS NULL AND total_cost = 0
+           ORDER BY rowid LIMIT 500`,
+          after,
+          ...models,
+        )
+        .toArray();
+      if (rows.length === 0) break;
+      after = Number(rows[rows.length - 1]!.rid);
+      this.ctx.storage.transactionSync(() => {
+        for (const r of rows) {
+          result.candidates++;
+          const priced = calculateCost({
+            model: String(r.model),
+            usage: parseJson<Record<string, number>>(r.usage, {}),
+            providedCost: null,
+            modelParameters: parseJson<Record<string, unknown> | null>(r.model_parameters, null),
+            metadata: parseJson<Record<string, unknown>>(r.metadata, {}),
+            custom: customModels,
+          });
+          if (priced.source === null) {
+            result.stillUnpriced++;
+            continue;
+          }
+          const before = storedContribution(r);
+          this.applyContribution(before, -1);
+          this.applyContribution({ ...before, cost: priced.total }, 1);
+          this.sql.exec(
+            `UPDATE observations SET cost = ?, cost_source = ?, pricing_tier = ?, total_cost = ? WHERE rowid = ?`,
+            JSON.stringify(priced.cost),
+            priced.source,
+            priced.tier,
+            priced.total,
+            Number(r.rid),
+          );
+          this.sql.exec(`UPDATE traces SET total_cost = total_cost + ? WHERE trace_id = ?`, priced.total, String(r.trace_id));
+          this.queueForArchive(Number(r.rid));
+          result.repriced++;
+          result.costAdded += priced.total;
+        }
+      });
+      await pause();
+    }
+    if (result.repriced > 0) await this.alarmWithin(this.env.ARCHIVE ? ARCHIVE_DELAY : HOUR);
+    return result;
+  }
+
+  // ---------------------------------------------------------------- archive
+
+  private queueForArchive(rowid: number): void {
+    if (!this.env.ARCHIVE) return;
+    // `v` changes when a span changes while it is being sent, so that version isn't marked as sent.
+    this.sql.exec(`INSERT INTO archive_outbox (rid, v) VALUES (?, 1) ON CONFLICT(rid) DO UPDATE SET v = v + 1`, rowid);
+  }
+
+  /**
+   * Spans stored before the archive was turned on: rowids in (next, end] are still to be sent.
+   * Null when the archive has never been on.
+   */
+  private archiveBackfill(): { next: number; end: number } | null {
+    const end = this.getMeta("archive_backfill_end");
+    return end === null ? null : { next: Number(this.getMeta("archive_backfill_next") ?? 0), end: Number(end) };
+  }
+
+  /** The first time the archive is on: what is stored now is backfilled, later spans use the outbox. */
+  private startArchive(): void {
+    if (!this.env.ARCHIVE || this.archiveBackfill()) return;
+    const end = this.sql.exec(`SELECT COALESCE(MAX(rowid), 0) AS n FROM observations`).one().n;
+    this.setMeta("archive_backfill_next", "0");
+    this.setMeta("archive_backfill_end", String(end));
+  }
+
+  /** Archive progress, for checking the archive against the store. */
+  async archiveStatus(): Promise<{ enabled: boolean; pending: number; backfillNext: number | null; backfillEnd: number | null }> {
+    const b = this.archiveBackfill();
+    return {
+      enabled: Boolean(this.env.ARCHIVE),
+      pending: Number(this.sql.exec(`SELECT COUNT(*) AS n FROM archive_outbox`).one().n),
+      backfillNext: b?.next ?? null,
+      backfillEnd: b?.end ?? null,
+    };
+  }
+
+  /** Stored spans per UTC day of their start. */
+  async spansPerDay(): Promise<{ day: string; spans: number }[]> {
+    return this.sql
+      .exec(`SELECT CAST(start_ms / ${DAY} AS INTEGER) AS d, COUNT(*) AS n FROM observations GROUP BY d ORDER BY d`)
+      .toArray()
+      .map((r) => ({ day: new Date(Number(r.d) * DAY).toISOString().slice(0, 10), spans: Number(r.n) }));
+  }
+
+  /** Sends waiting spans to the archive until done or out of time. Returns true when some are left. */
+  private async archivePending(deadline: number): Promise<boolean> {
+    const archive = this.env.ARCHIVE;
+    const projectId = this.getMeta("project_id");
+    if (!archive || !projectId) return false;
+    this.startArchive();
+
+    for (;;) {
+      const backfill = this.archiveBackfill()!;
+      const waiting = this.sql.exec(`SELECT rid, v FROM archive_outbox ORDER BY rid LIMIT 500`).toArray();
+      const fromOutbox = waiting.length > 0;
+      const page = fromOutbox
+        ? waiting.map((r) => ({ rid: Number(r.rid), v: Number(r.v) }))
+        : this.sql
+            .exec(`SELECT rowid AS rid FROM observations WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT 500`, backfill.next, backfill.end)
+            .toArray()
+            .map((r) => ({ rid: Number(r.rid), v: 0 }));
+      if (page.length === 0) {
+        if (backfill.next < backfill.end) this.setMeta("archive_backfill_next", String(backfill.end));
+        return false;
+      }
+
+      let records: Record<string, unknown>[] = [];
+      let bytes = 0;
+      let covered: typeof page = [];
+      const send = async () => {
+        if (records.length > 0) await archive.send(records);
+        // Only now are these spans safe to delete.
+        const done = covered;
+        this.ctx.storage.transactionSync(() => {
+          if (fromOutbox) for (const c of done) this.sql.exec(`DELETE FROM archive_outbox WHERE rid = ? AND v = ?`, c.rid, c.v);
+          else if (done.length > 0) this.setMeta("archive_backfill_next", String(done[done.length - 1]!.rid));
+        });
+        records = [];
+        bytes = 0;
+        covered = [];
+      };
+      for (const item of page) {
+        const row = this.sql.exec(`SELECT * FROM observations WHERE rowid = ?`, item.rid).toArray()[0];
+        if (row) {
+          const input = await unpack(row.input, row.input_gz);
+          const output = await unpack(row.output, row.output_gz);
+          const encoded = encodeArchiveRecord(rowToObservation(projectId, { ...row, input, output }), Date.now());
+          if (bytes + encoded.bytes > ARCHIVE_SEND_BYTES) await send();
+          records.push(encoded.record);
+          bytes += encoded.bytes + 1;
+        }
+        covered.push(item);
+      }
+      await send();
+      if (Date.now() >= deadline) return true;
+    }
+  }
+
   // ---------------------------------------------------------------- retention
 
-  async alarm(): Promise<void> {
-    const now = Date.now();
-    const hotCutoff = now - intVar(this.env.HOT_DAYS, 14) * DAY;
-    const vectorCutoff = now - intVar(this.env.VECTOR_DAYS, 30) * DAY;
-    const projectId = this.getMeta("project_id");
-    let more = false;
+  /**
+   * Deletes spans and traces older than the hot window; rollups stay. Only runs with
+   * RETENTION_DELETE=on, and never deletes a span the archive hasn't confirmed. Returns true when
+   * some are left.
+   */
+  private async deleteExpired(deadline: number): Promise<boolean> {
+    if (this.env.RETENTION_DELETE !== "on") return false;
+    const backfill = this.archiveBackfill();
+    if (backfill && !this.env.ARCHIVE) throw new Error("the archive was on and its binding is gone; deleting nothing");
+    if (!backfill && this.env.ARCHIVE) return false;
+    const cutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
+    const sent = backfill ?? { next: 0, end: 0 };
 
-    // 1. Drop expired search vectors (they may outlive or predate the hot window).
-    if (this.env.VECTORS && projectId) {
-      const rows = this.sql
-        .exec(`SELECT span_id FROM observations WHERE embedded = 1 AND start_ms < ? LIMIT 1000`, Math.max(vectorCutoff, hotCutoff))
+    for (;;) {
+      const expired = this.sql
+        .exec(
+          `SELECT rowid AS rid, span_id, embedded FROM observations
+           WHERE start_ms < ? AND (rowid <= ? OR rowid > ?)
+             AND NOT EXISTS (SELECT 1 FROM archive_outbox a WHERE a.rid = observations.rowid)
+           LIMIT 500`,
+          cutoff,
+          sent.next,
+          sent.end,
+        )
         .toArray();
-      if (rows.length > 0) {
-        const ids = rows.map((r) => String(r.span_id));
-        await this.env.VECTORS.deleteByIds(ids.map((id) => `${projectId}:${id}`));
-        for (let i = 0; i < ids.length; i += 100) {
-          const chunk = ids.slice(i, i + 100);
-          this.sql.exec(`UPDATE observations SET embedded = 2 WHERE span_id IN (${chunk.map(() => "?").join(",")})`, ...chunk);
+      this.ctx.storage.transactionSync(() => {
+        for (let i = 0; i < expired.length; i += 100) {
+          const chunk = expired.slice(i, i + 100);
+          const ids = chunk.map((r) => Number(r.rid));
+          const marks = ids.map(() => "?").join(",");
+          for (const r of chunk) if (Number(r.embedded) === 1) this.sql.exec(`INSERT OR IGNORE INTO vector_deletes (span_id) VALUES (?)`, r.span_id!);
+          this.sql.exec(`DELETE FROM obs_fts WHERE rowid IN (${marks})`, ...ids);
+          this.sql.exec(`DELETE FROM observations WHERE rowid IN (${marks})`, ...ids);
         }
-        more ||= rows.length === 1000;
-      }
+      });
+      if (expired.length < 500) break;
+      if (Date.now() >= deadline) return true;
+      await pause();
     }
-
-    // 2. Drop spans and traces older than the hot window (rollups stay).
-    const expired = this.sql
-      .exec(`SELECT rowid AS rid FROM observations WHERE start_ms < ? AND embedded != 1 LIMIT 5000`, hotCutoff)
-      .toArray()
-      .map((r) => Number(r.rid));
-    for (let i = 0; i < expired.length; i += 100) {
-      const chunk = expired.slice(i, i + 100);
-      const marks = chunk.map(() => "?").join(",");
-      this.sql.exec(`DELETE FROM obs_fts WHERE rowid IN (${marks})`, ...chunk);
-      this.sql.exec(`DELETE FROM observations WHERE rowid IN (${marks})`, ...chunk);
-    }
-    more ||= expired.length === 5000;
     this.sql.exec(
-      `DELETE FROM traces WHERE trace_id IN (SELECT trace_id FROM traces WHERE end_ms < ? LIMIT 5000)`,
-      hotCutoff,
+      `DELETE FROM traces WHERE start_ms < ? AND end_ms < ?
+         AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.trace_id = traces.trace_id)`,
+      cutoff,
+      cutoff,
     );
-
-    await this.ctx.storage.setAlarm(now + (more ? 60_000 : 6 * HOUR));
+    return false;
   }
+
+  /** Removes the search vectors of deleted spans. Returns true when some are left. */
+  private async deleteVectors(deadline: number): Promise<boolean> {
+    const projectId = this.getMeta("project_id");
+    if (!this.env.VECTORS || !projectId) return false;
+    for (;;) {
+      const ids = this.sql.exec(`SELECT span_id FROM vector_deletes LIMIT ${VECTOR_DELETE_BATCH}`).toArray().map((r) => String(r.span_id));
+      if (ids.length === 0) return false;
+      await this.env.VECTORS.deleteByIds(ids.map((id) => `${projectId}:${id}`));
+      this.sql.exec(`DELETE FROM vector_deletes WHERE span_id IN (${ids.map(() => "?").join(",")})`, ...ids);
+      if (Date.now() >= deadline) return true;
+    }
+  }
+
+  /**
+   * Archives new spans, deletes expired ones, then their search vectors. The steps are independent:
+   * one that fails raises an alert and is tried again later, and the others still run. The alarm
+   * itself never throws, because Cloudflare stops an alarm that keeps failing.
+   */
+  async alarm(): Promise<void> {
+    const project = this.getMeta("project_id");
+    let next = RETENTION_EVERY;
+    const step = async (name: string, run: (deadline: number) => Promise<boolean>) => {
+      try {
+        if (await run(Date.now() + ALARM_BUDGET)) next = Math.min(next, 1_000);
+      } catch (err) {
+        next = Math.min(next, 15 * 60_000);
+        await alert(this.env, { name: `${name}_failed`, message: errorText(err), extra: { project } });
+      }
+    };
+    await step("archive", (d) => this.archivePending(d));
+    const due = Number(this.getMeta("retention_due_ms") ?? 0);
+    if (Date.now() >= due) {
+      await step("cleanup", async (d) => {
+        const more = await this.deleteExpired(d);
+        if (!more) this.setMeta("retention_due_ms", String(Date.now() + RETENTION_EVERY));
+        return more;
+      });
+      await step("vector_cleanup", (d) => this.deleteVectors(d));
+    }
+    // An upload that arrived meanwhile may have set an earlier alarm; keep it.
+    await this.alarmWithin(next);
+  }
+}
+
+/** Lets waiting requests run between chunks of synchronous SQL. */
+function pause(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function stripUndefined<T extends object>(o: T): T {

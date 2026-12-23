@@ -13,17 +13,19 @@ SDK / Claude Code ──OTLP/HTTP──▶ Worker ──▶ R2 (raw payload, 30 
                                                   │     • exact hourly/daily token and cost rollups (kept forever)
                                                   │     • keyword search (SQLite FTS5)
                                                   ├─▶ Workers AI embeddings ─▶ Vectorize (semantic search, VECTOR_DAYS)
-                                                  └─▶ Pipelines ─▶ Iceberg in R2 (long-term archive, optional)
+                                                  └─▶ (from the Durable Object) Pipelines ─▶ Iceberg in R2 (long-term archive, optional)
 Cron (hourly) ──▶ Anthropic Usage & Cost Analytics API ──▶ D1
 Dashboard (React, static assets) ──▶ /api/* on the same Worker
 ```
 
 - **Exact totals.** Each span is deduplicated by span id and a content hash inside its project's Durable Object. If a span changes, its old contribution is subtracted before the new one is added, all in one SQLite transaction. Retries never double count.
+- **Large uploads.** Up to 64 MB. The body is streamed to R2 and decoded as a stream, so memory use depends on the largest span, not on the upload.
+- **Lost uploads.** An upload that fails every retry is recorded, reported (see **Alerts**) and shown on the dashboard with a Replay button. Its raw body stays in R2 for 30 days.
 - **Pricing.** A cost the client sends with the span is used as is. Otherwise the model name is matched against:
   - the project's own prices first (**Settings → Model prices**, where you can add, edit and delete them; models seen with no price are listed there);
   - then the built-in list, which is Langfuse's model price list (MIT, see `NOTICE`) and includes tiered prices such as Claude fast mode.
 
-  The built-in list refreshes weekly from Langfuse (`.github/workflows/refresh-model-prices.yml`, or run `node scripts/sync-model-prices.mjs`). Cost is fixed when a call is ingested, so a price change applies to new calls only.
+  The built-in list refreshes weekly from Langfuse (`.github/workflows/refresh-model-prices.yml`, or run `node scripts/sync-model-prices.mjs`). Cost is fixed when a call is ingested, so a price change applies to new calls only. Calls stored at $0 because their model had no price yet can be priced afterwards: `POST /api/projects/<id>/reprice` with `{"models": ["<model>"]}`.
 - **Attribute mapping.** Follows Langfuse's OTel ingestion: `langfuse.*` attributes, GenAI semantic conventions (`gen_ai.*`), OpenLLMetry, OpenInference, the Vercel AI SDK and Claude Code (`com.anthropic.claude_code.tracing`).
 
 ## Sending data
@@ -121,7 +123,17 @@ wrangler vectorize create-metadata-index langflare-search --property-name day --
 wrangler secret put ADMIN_PASSWORD
 ```
 
-The long-term Iceberg archive is optional. Create a Basin Pipelines stream from `schema/archive-stream.json` with an R2 Data Catalog sink, then add `"pipelines": [{ "binding": "ARCHIVE", "stream": "<stream-id>" }]` to `wrangler.jsonc`.
+## Long-term archive
+
+Optional: every span, with its full input and output, in an Iceberg table in R2. Create a Basin Pipelines stream from `schema/archive-stream.json` with an R2 Data Catalog sink, then add `"pipelines": [{ "binding": "ARCHIVE", "stream": "<stream-id>" }]` to `wrangler.jsonc`.
+
+Once the binding is there, each project store archives what it already holds and then every new or changed span, from both ingest paths, within about 30 seconds. A span that changes is archived again: read the row with the latest `archived_at` per `project_id` and `span_id`. Pipelines drops records that don't match the schema without telling the sender, so compare the counts: `GET /api/projects/<id>/archive` gives the progress and the stored spans per UTC day.
+
+**Cleanup.** `RETENTION_DELETE` in `wrangler.jsonc` controls whether spans older than `HOT_DAYS` are deleted, permanently, from the project stores. While it is `off`, stores keep growing; a Durable Object stops accepting data at 10 GB. Turn it `on` after checking the archive. With the archive on, a span is only deleted once Pipelines has confirmed it.
+
+## Alerts
+
+Lost uploads, a failing archive or cleanup, and a store above 7.5 GB are sent to the Sentry-protocol address in `ALERT_DSN` (the `beetrace` project in BeeLogs), and always written to the Worker's log. Lost uploads also show on the dashboard and in the MCP `problems` tool.
 
 ## Running alongside Langfuse (Claude Code Org)
 
@@ -134,6 +146,5 @@ The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (
 
 ## Not yet supported
 
-- Langfuse's legacy batch ingestion API (`/api/public/ingestion`). Current Langfuse SDKs use OTLP.
 - Prompt management, datasets, evals and annotation queues.
 - Trace detail older than `HOT_DAYS` (it is in the archive; rollups and charts cover all history).

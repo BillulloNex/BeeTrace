@@ -169,6 +169,16 @@
       "name": "ingested_at",
       "type": "timestamp",
       "required": true
+    },
+    {
+      "name": "io_truncated",
+      "type": "bool",
+      "required": false
+    },
+    {
+      "name": "archived_at",
+      "type": "timestamp",
+      "required": true
     }
   ]
 }

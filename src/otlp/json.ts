@@ -1,6 +1,6 @@
 /** Decoder for OTLP/JSON ExportTraceServiceRequest bodies. */
 import { toHex } from "./proto";
-import type { Attributes, OtlpEvent, OtlpResourceSpans, OtlpScopeSpans, OtlpSpan } from "./types";
+import type { Attributes, OtlpEvent, OtlpResourceSpans, OtlpScope, OtlpScopeSpans, OtlpSpan } from "./types";
 
 type Json = Record<string, any>;
 
@@ -52,7 +52,8 @@ function attributesToObject(list: unknown): Attributes {
   return out;
 }
 
-function decodeSpan(s: Json): OtlpSpan {
+export function decodeSpanJson(value: unknown): OtlpSpan {
+  const s = (value ?? {}) as Json;
   return {
     traceId: normalizeId(s.traceId, 32),
     spanId: normalizeId(s.spanId, 16),
@@ -76,6 +77,15 @@ function decodeSpan(s: Json): OtlpSpan {
   };
 }
 
+export function decodeResourceJson(resource: unknown): Attributes {
+  return attributesToObject((resource as Json | null)?.attributes);
+}
+
+export function decodeScopeJson(value: unknown): OtlpScope {
+  const s = value as Json | null;
+  return { name: s?.name ?? "", version: s?.version ?? "", attributes: attributesToObject(s?.attributes) };
+}
+
 export function decodeTraceRequestJson(body: unknown): OtlpResourceSpans[] {
   const root = (body ?? {}) as Json;
   const resourceSpans: Json[] = Array.isArray(root.resourceSpans) ? root.resourceSpans : [];
@@ -90,7 +100,7 @@ export function decodeTraceRequestJson(body: unknown): OtlpResourceSpans[] {
             version: ss.scope?.version ?? ss.instrumentationLibrary?.version ?? "",
             attributes: attributesToObject(ss.scope?.attributes),
           },
-          spans: ((ss.spans ?? []) as Json[]).map(decodeSpan),
+          spans: ((ss.spans ?? []) as Json[]).map(decodeSpanJson),
         }),
       ),
     };

@@ -16,6 +16,7 @@ import { semanticSearch } from "../search/vectors";
 import { forgetCustomModels } from "../pricing/custom";
 import { defaultPattern, expandPrices, validatePattern, type SimplePrices } from "../pricing/simple";
 import { syncAnthropicUsage } from "../sync/anthropic";
+import type { IngestMessage } from "../types";
 import { mergeTraceNames, type TraceNameCount } from "../store/trace-names";
 
 type App = { Bindings: Env };
@@ -331,6 +332,66 @@ api.delete("/api/projects/:id/models/:modelId", async (c) => {
     .run();
   forgetCustomModels(c.req.param("id"));
   return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ maintenance
+
+/** Uploads that failed every retry and are not in the store. */
+api.get("/api/dead-letters", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT key, project_id, status, error, first_seen, updated_at FROM dead_letters
+     WHERE status IN ('open', 'replaying') ORDER BY updated_at DESC LIMIT 200`,
+  ).all<Row>();
+  return c.json({ data: results });
+});
+
+/** Queues lost uploads again: one ({ key }) or all of them ({ all: true }). */
+api.post("/api/dead-letters/replay", async (c) => {
+  const body = await c.req.json<{ key?: string; all?: boolean }>().catch(() => ({}) as { key?: string; all?: boolean });
+  if (!body.key && body.all !== true) return c.json({ error: "key or all: true is required" }, 400);
+  const { results } = await (
+    body.key
+      ? c.env.DB.prepare(`SELECT key, message FROM dead_letters WHERE key = ?`).bind(body.key)
+      : c.env.DB.prepare(`SELECT key, message FROM dead_letters WHERE status = 'open' LIMIT 200`)
+  ).all<{ key: string; message: string }>();
+  for (const r of results) {
+    await c.env.INGEST_QUEUE.send({ ...(JSON.parse(r.message) as IngestMessage), replay: true }, { contentType: "json" });
+    await c.env.DB.prepare(`UPDATE dead_letters SET status = 'replaying', updated_at = ? WHERE key = ?`).bind(Date.now(), r.key).run();
+  }
+  return c.json({ queued: results.length }, results.length ? 202 : 404);
+});
+
+/** Closes a lost upload without replaying it. */
+api.post("/api/dead-letters/dismiss", async (c) => {
+  const body = await c.req.json<{ key?: string }>().catch(() => ({}) as { key?: string });
+  if (!body.key) return c.json({ error: "key is required" }, 400);
+  await c.env.DB.prepare(`UPDATE dead_letters SET status = 'dismissed', updated_at = ? WHERE key = ?`).bind(Date.now(), body.key).run();
+  return c.json({ ok: true });
+});
+
+/** Prices calls to these models that were stored at $0 because the model had no price yet. */
+api.post("/api/projects/:id/reprice", async (c) => {
+  const body = await c.req.json<{ models?: unknown }>().catch(() => ({}) as { models?: unknown });
+  const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string" && m !== "") : [];
+  if (models.length === 0 || models.length > 50) return c.json({ error: "models must list 1 to 50 model names" }, 400);
+  await c.env.INGEST_QUEUE.send({ kind: "reprice", projectId: c.req.param("id"), models }, { contentType: "json" });
+  return c.json({ queued: true }, 202);
+});
+
+/** Queues again the uploads received in [from, to) that left no spans in the store. */
+api.post("/api/projects/:id/reconcile", async (c) => {
+  const body = await c.req.json<{ from?: number; to?: number; dryRun?: boolean }>().catch(() => ({}) as { from?: number; to?: number; dryRun?: boolean });
+  const from = Number(body.from);
+  const to = Number(body.to ?? Date.now());
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return c.json({ error: "from and to must be epoch milliseconds" }, 400);
+  await c.env.INGEST_QUEUE.send({ kind: "reconcile", projectId: c.req.param("id"), from, to, dryRun: body.dryRun === true }, { contentType: "json" });
+  return c.json({ queued: true }, 202);
+});
+
+/** Archive progress and stored spans per UTC day, to check the archive against. */
+api.get("/api/projects/:id/archive", async (c) => {
+  const s = store(c.env, c.req.param("id"));
+  return c.json({ ...(await s.archiveStatus()), days: await s.spansPerDay() });
 });
 
 // ------------------------------------------------------------------ analytics

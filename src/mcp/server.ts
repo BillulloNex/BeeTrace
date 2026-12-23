@@ -11,7 +11,7 @@
 import type { Context } from "hono";
 import { authenticateProject, checkPassword } from "../auth";
 import type { Env } from "../env";
-import { findProblems, parseSince, type Problem } from "../watch/problems";
+import { findProblems, lostUploads, parseSince, type Problem } from "../watch/problems";
 
 type Ctx = Context<{ Bindings: Env }>;
 type Row = Record<string, unknown>;
@@ -180,7 +180,12 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
       const perProject = await Promise.all(
         projects.map(async (p) => {
           const signals = await store(env, p.id).signals({ from, to: now, baselineFrom });
-          const problems = findProblems(signals as Parameters<typeof findProblems>[0]).filter((x) => order[x.severity] <= floor);
+          const lost = await env.DB.prepare(
+            `SELECT first_seen, updated_at, error FROM dead_letters WHERE project_id = ? AND status = 'open' ORDER BY updated_at DESC LIMIT 200`,
+          )
+            .bind(p.id)
+            .all<{ first_seen: number; updated_at: number; error: string | null }>();
+          const problems = [...lostUploads(lost.results), ...findProblems(signals as Parameters<typeof findProblems>[0])].filter((x) => order[x.severity] <= floor);
           return { project: p, problems };
         }),
       );
