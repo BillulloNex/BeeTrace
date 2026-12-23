@@ -176,6 +176,15 @@ describe("history import", () => {
     expect(alerts.filter((a) => a.name !== "traces_moved")).toEqual([]);
   });
 
+  it("adds the details of a span that was counted before and lost, without counting it", async () => {
+    const { store, TRACES, env } = setup();
+    const text = [{ trace: { trace_id: "t1", name: null, input: null, output: null, chars: 9 } }, { span: line("s1", "t1"), counted: true }].map((l) => JSON.stringify(l)).join("\n");
+    TRACES.files.set("k", new Uint8Array(gzipSync(text)));
+    await importHistory(env as never, { kind: "import", projectId: "prj_a", key: "k", offset: 0, length: 1e6, result: "r" });
+    expect(await totals(store)).toEqual({ rollups: [0, 0, 0, 0, 0, 0], users: [0, 0, 0], traces: [1, 1, 0, 110, 0.5] });
+    expect((await store.getObservation("s1", "t1"))!.output).toBe("out s1");
+  });
+
   it("exports what the store counts", async () => {
     const { store, run, TRACES, env } = setup();
     await run([{ id: "t1", spans: [line("s1", "t1")] }]);

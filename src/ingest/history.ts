@@ -7,6 +7,9 @@
  * hundred traces, as JSON lines: a `trace` line, then a `span` line for each of its spans, with the
  * columns of the store's observations table.
  *
+ * A span marked `counted` is in BeeTrace's totals already although its details were lost: it is added
+ * to the trace, and the totals stay as they are.
+ *
  * A span BeeTrace already has, in the store or in a file, is left as it is and not counted. So
  * running an import again, or part of one after a failure, changes nothing.
  */
@@ -25,6 +28,7 @@ import {
   shortPreview,
   storedContribution,
   toTraceRow,
+  type Contribution,
   type Row,
   type TraceRow,
   type UsageSums,
@@ -45,7 +49,11 @@ interface HistoryTrace {
   /** Characters of content in the spans that follow. */
   chars: number;
 }
-type Line = { trace: HistoryTrace; span?: undefined } | { span: SpanRow; trace?: undefined };
+interface HistorySpan {
+  span: SpanRow;
+  counted?: boolean;
+}
+type Line = { trace: HistoryTrace; span?: undefined } | (HistorySpan & { trace?: undefined });
 
 export interface HistoryResult {
   traces: number;
@@ -111,7 +119,7 @@ class TraceImport {
     return new TraceImport(state.token, has, state.spanIds.length > 0, row, new TraceFileWriter(bucket, projectId, trace.trace_id, prior));
   }
 
-  async add(span: SpanRow): Promise<void> {
+  async add({ span, counted }: HistorySpan): Promise<void> {
     const id = String(span.span_id);
     if (this.has.has(id)) {
       this.known++;
@@ -148,13 +156,17 @@ class TraceImport {
     // The trace's own input and output, and what BeeTrace showed before, win over a span's.
     if (input_preview) this.row.input_preview = input_preview;
     if (output_preview) this.row.output_preview = output_preview;
-    addSums(this.rollups, JSON.stringify([c.hour, c.model, c.type, c.environment]), rollupValues(c));
-    for (const [dim, value] of c.dims) addSums(this.dims, JSON.stringify([c.day, dim, value]), dimValues(c));
+    if (!counted) this.count(c);
     this.through = Math.max(this.through, Number(span.start_ms));
     this.added++;
     this.tokens += c.totalTokens;
     this.cost += c.cost;
     await this.writer.add(span);
+  }
+
+  private count(c: Contribution): void {
+    addSums(this.rollups, JSON.stringify([c.hour, c.model, c.type, c.environment]), rollupValues(c));
+    for (const [dim, value] of c.dims) addSums(this.dims, JSON.stringify([c.day, dim, value]), dimValues(c));
   }
 
   /** Writes the files; null when there was nothing new. */
@@ -190,7 +202,7 @@ export async function importHistory(env: Env, msg: Extract<MaintenanceMessage, {
     }
   };
 
-  let group: { trace: HistoryTrace; spans: SpanRow[] }[] = [];
+  let group: { trace: HistoryTrace; spans: HistorySpan[] }[] = [];
   let groupChars = 0;
   const flush = async () => {
     const now = group;
@@ -232,8 +244,8 @@ export async function importHistory(env: Env, msg: Extract<MaintenanceMessage, {
         group.push({ trace: line.trace, spans: [] });
         groupChars += line.trace.chars;
       }
-    } else if (large) await large.add(line.span);
-    else group[group.length - 1]!.spans.push(line.span);
+    } else if (large) await large.add(line);
+    else group[group.length - 1]!.spans.push(line);
   }
   await closeLarge();
   await flush();
