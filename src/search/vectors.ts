@@ -76,19 +76,23 @@ export interface SemanticHit {
 export async function semanticSearch(
   env: Env,
   query: string,
-  opts: { projectId?: string; topK?: number; sinceDay?: number },
+  opts: { projectId?: string; excludeProjectIds?: string[]; topK?: number; sinceDay?: number },
 ): Promise<SemanticHit[]> {
   if (!env.VECTORS || !env.AI) return [];
   const [vector] = await embedTexts(env, [query], "query");
   const filter: VectorizeVectorMetadataFilter = {};
+  const excluded = opts.projectId ? [] : (opts.excludeProjectIds ?? []);
+  // Vectorize accepts filters up to 2 KB; past that, excluded projects are only dropped below.
+  const excludeInQuery = excluded.length > 0 && JSON.stringify(excluded).length < 1800;
   if (opts.projectId) filter.project = opts.projectId;
+  else if (excludeInQuery) filter.project = { $nin: excluded };
   if (opts.sinceDay !== undefined) filter.day = { $gte: opts.sinceDay };
   const res = await env.VECTORS.query(vector!, {
-    topK: Math.min(opts.topK ?? 20, 50),
+    topK: excluded.length > 0 && !excludeInQuery ? 50 : Math.min(opts.topK ?? 20, 50),
     returnMetadata: "all",
     filter: Object.keys(filter).length ? filter : undefined,
   });
-  return res.matches.map((m) => {
+  const hits = res.matches.map((m) => {
     const sep = m.id.indexOf(":");
     return {
       projectId: String(m.metadata?.project ?? m.id.slice(0, sep)),
@@ -97,4 +101,5 @@ export async function semanticSearch(
       score: m.score,
     };
   });
+  return hits.filter((h) => !excluded.includes(h.projectId)).slice(0, opts.topK ?? 20);
 }

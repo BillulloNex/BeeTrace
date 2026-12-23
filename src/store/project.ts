@@ -1155,6 +1155,16 @@ export class ProjectStore extends DurableObject<Env> {
     };
   }
 
+  /**
+   * When the newest spans arrived (not when they started); null once they have expired. Looks at the
+   * last few rows only: ingested_ms has no index, and one is too slow to add to a multi-GB table.
+   * A few rather than one, because a replayed upload keeps its original arrival time.
+   */
+  async lastReceivedMs(): Promise<number | null> {
+    const t = this.sql.exec(`SELECT MAX(ingested_ms) AS t FROM (SELECT ingested_ms FROM observations ORDER BY rowid DESC LIMIT 20)`).one().t;
+    return t === null ? null : Number(t);
+  }
+
   // ---------------------------------------------------------------- maintenance
 
   /** R2 keys of the uploads that spans came from, a page of spans at a time. */

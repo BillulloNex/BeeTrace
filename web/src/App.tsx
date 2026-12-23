@@ -29,12 +29,12 @@ function useSession() {
   });
 }
 
-/** Opens the last project used, like Langfuse; falls back to the project list. */
+/** Opens the last project used, like Langfuse; falls back to the project list (also when that project is retired). */
 function Home() {
   const projects = useProjects();
   if (projects.isLoading) return <LoadingState />;
   const last = lastProject();
-  const target = projects.data?.data.find((p) => p.id === last) ?? null;
+  const target = projects.data?.data.find((p) => p.id === last && !p.retired_at) ?? null;
   return <Navigate to={target ? `/project/${target.id}` : "/projects"} replace />;
 }
 

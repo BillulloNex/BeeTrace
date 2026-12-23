@@ -12,10 +12,11 @@ import {
   Settings,
   Users,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { api, type Project } from "../api";
+import { Badge } from "../catalyst/badge";
 import {
   Dropdown,
   DropdownButton,
@@ -53,6 +54,16 @@ export function useProject(): { projectId: string; project: Project | undefined 
   return { projectId, project: projects.data?.data.find((p) => p.id === projectId) };
 }
 
+/** Retires or restores a project, then refreshes the project list and everything summed over projects. */
+export function useRetire() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ project, retire }: { project: Pick<Project, "id" | "name">; retire: boolean }) =>
+      retire ? api.retireProject(project.id) : api.restoreProject(project.id),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ["projects"] }), qc.invalidateQueries({ queryKey: ["overview"] })]),
+  });
+}
+
 const LAST_PROJECT_KEY = "beetrace:lastProject";
 
 export function rememberProject(id: string) {
@@ -71,6 +82,20 @@ export function lastProject(): string | null {
   }
 }
 
+function ProjectMenuItem({ project: p, selected }: { project: Project; selected: boolean }) {
+  return (
+    <DropdownItem href={`/project/${p.id}`}>
+      <DropdownLabel>{p.name}</DropdownLabel>
+      {selected ? (
+        <span className="col-start-5 row-start-1 flex justify-self-end">
+          <Check className="size-4 text-icon" aria-label="current project" />
+        </span>
+      ) : null}
+    </DropdownItem>
+  );
+}
+
+/** Active projects. Retired ones are on the projects page; only an open one is listed here, apart. */
 function ProjectMenu({ current }: { current: Project | undefined }) {
   const projects = useProjects();
   return (
@@ -82,17 +107,21 @@ function ProjectMenu({ current }: { current: Project | undefined }) {
       <DropdownDivider />
       <DropdownSection>
         <DropdownHeading>Projects</DropdownHeading>
-        {(projects.data?.data ?? []).map((p) => (
-          <DropdownItem key={p.id} href={`/project/${p.id}`}>
-            <DropdownLabel>{p.name}</DropdownLabel>
-            {p.id === current?.id ? (
-              <span className="col-start-5 row-start-1 flex justify-self-end">
-                <Check className="size-4 text-icon" aria-label="current project" />
-              </span>
-            ) : null}
-          </DropdownItem>
-        ))}
+        {(projects.data?.data ?? [])
+          .filter((p) => !p.retired_at)
+          .map((p) => (
+            <ProjectMenuItem key={p.id} project={p} selected={p.id === current?.id} />
+          ))}
       </DropdownSection>
+      {current?.retired_at ? (
+        <>
+          <DropdownDivider />
+          <DropdownSection>
+            <DropdownHeading>Retired</DropdownHeading>
+            <ProjectMenuItem project={current} selected />
+          </DropdownSection>
+        </>
+      ) : null}
       <DropdownDivider />
       <DropdownItem href="/projects?new=1">
         <Plus />
@@ -137,13 +166,13 @@ const SECTIONS: Record<string, string> = {
 };
 
 /** Mastra Studio's 40px bar across the top of the main frame: where you are, as breadcrumbs. */
-function FrameHeader({ pathname, base, projectName }: { pathname: string; base: string | null; projectName?: string }) {
+function FrameHeader({ pathname, base, project }: { pathname: string; base: string | null; project?: Project }) {
   const crumbs: { label: string; href?: string; mono?: boolean }[] = [];
   if (!base) {
     crumbs.push({ label: "Projects" });
   } else {
     const rest = pathname.slice(base.length).split("/").filter(Boolean);
-    crumbs.push({ label: projectName ?? "Project", href: base });
+    crumbs.push({ label: project?.name ?? "Project", href: base });
     const section = rest[0];
     if (!section) crumbs.push({ label: "Dashboard" });
     else {
@@ -169,6 +198,7 @@ function FrameHeader({ pathname, base, projectName }: { pathname: string; base: 
           </Fragment>
         ))}
       </nav>
+      {project?.retired_at ? <Badge className="ml-2">Retired</Badge> : null}
     </div>
   );
 }
@@ -184,7 +214,7 @@ export function ApplicationLayout({ onLogout, children }: { onLogout: () => void
 
   return (
     <SidebarLayout
-      header={<FrameHeader pathname={pathname} base={base} projectName={current?.name} />}
+      header={<FrameHeader pathname={pathname} base={base} project={current} />}
       navbar={
         <Navbar>
           <NavbarSection className="min-w-0">

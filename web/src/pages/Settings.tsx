@@ -13,8 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Text } from "../catalyst/text";
 import { NewKeysDialog } from "../components/keys";
 import { ModelPrices } from "../components/model-prices";
-import { useProject } from "../components/layout";
-import { CopyButton, LoadingState } from "../components/ui";
+import { useProject, useRetire } from "../components/layout";
+import { CopyButton, ErrorState, LoadingState } from "../components/ui";
 import { fmtBytes, fmtNum, fmtRelative } from "../format";
 
 export function SettingsPage() {
@@ -41,6 +41,8 @@ export function SettingsPage() {
       setRevoking(null);
     },
   });
+
+  const retire = useRetire();
 
   if (!project) return <LoadingState />;
   const origin = window.location.origin;
@@ -154,6 +156,25 @@ export function SettingsPage() {
           <DescriptionTerm>Project ID</DescriptionTerm>
           <DescriptionDetails className="font-mono text-xs">{project.id}</DescriptionDetails>
         </DescriptionList>
+      </section>
+
+      <Divider className="my-8" soft />
+
+      <section className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Subheading>{project.retired_at ? "This project is retired" : "Retire project"}</Subheading>
+          <Text>
+            {project.retired_at
+              ? `Retired ${fmtRelative(project.retired_at)}. It is hidden from the project switcher and all-project totals. Its traces are kept, and its keys still work.`
+              : "Hides it from the project switcher and all-project totals. Its traces are kept, its keys still work, and you can restore it at any time."}
+          </Text>
+        </div>
+        <div>
+          <Button outline disabled={retire.isPending} onClick={() => retire.mutate({ project, retire: !project.retired_at })}>
+            {project.retired_at ? "Restore project" : "Retire project"}
+          </Button>
+          {retire.error ? <ErrorState error={retire.error} /> : null}
+        </div>
       </section>
 
       <NewKeysDialog keys={newKeys} title="New API key" onClose={() => setNewKeys(null)} />

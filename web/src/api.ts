@@ -89,6 +89,8 @@ export interface Overview {
   bucket: Bucket;
   groupBy: string | null;
   projects: ProjectRef[];
+  /** Retired projects left out of an all-projects request. */
+  retiredExcluded: number;
   totals: RollupNumbers;
   series: RollupRow[];
 }
@@ -222,6 +224,10 @@ export interface Project {
   created_at: number;
   /** Newest trace activity; null if the project never received any. The server orders by it. */
   last_activity_ms: number | null;
+  /** When it was retired; null while active. */
+  retired_at: number | null;
+  /** Newest traces that arrived after it was retired, if any did. */
+  received_after_retired_ms: number | null;
   keys: ApiKey[];
   stats: ProjectStats | null;
 }
@@ -255,7 +261,7 @@ export const api = {
   login: (password: string) => request<{ ok: boolean }>("POST", "/api/auth/login", { password }),
   logout: () => request<{ ok: boolean }>("POST", "/api/auth/logout"),
 
-  overview: (p: { from: number; to: number; bucket?: Bucket; groupBy?: string; projectId?: string }) =>
+  overview: (p: { from: number; to: number; bucket?: Bucket; groupBy?: string; projectId?: string; includeRetired?: boolean }) =>
     request<Overview>("GET", `/api/overview${qs({ ...p, tz: new Date().getTimezoneOffset() })}`),
   top: (p: { from: number; to: number; dim: string; limit?: number; projectId?: string }) =>
     request<{ dim: string; data: TopRow[] }>("GET", `/api/top${qs(p)}`),
@@ -287,6 +293,8 @@ export const api = {
     request<{ project: { id: string; name: string; created_at: number } } & NewKeys>("POST", "/api/projects", { name }),
   renameProject: (id: string, name: string) =>
     request<{ ok: boolean }>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name }),
+  retireProject: (id: string) => request<{ ok: boolean }>("POST", `/api/projects/${encodeURIComponent(id)}/retire`),
+  restoreProject: (id: string) => request<{ ok: boolean }>("POST", `/api/projects/${encodeURIComponent(id)}/restore`),
   createKey: (id: string) => request<NewKeys>("POST", `/api/projects/${encodeURIComponent(id)}/keys`),
   models: (id: string) => request<{ data: CustomModel[] }>("GET", `/api/projects/${encodeURIComponent(id)}/models`),
   createModel: (id: string, body: ModelPriceInput) =>

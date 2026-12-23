@@ -11,6 +11,7 @@ export const STORE_LIMIT_BYTES = 10e9;
 const WARN_BYTES = 7.5e9;
 
 export async function hourlyUpkeep(env: Env): Promise<void> {
+  // Retired projects too: they are only hidden, and still hold and receive data.
   const { results: projects } = await env.DB.prepare(`SELECT id FROM projects`).all<{ id: string }>();
   for (const { id } of projects) {
     try {

@@ -48,6 +48,14 @@ Create a project in the dashboard (**Projects → New project**). You get a publ
 
 **Any OpenTelemetry exporter**: use the same endpoint and header. Protobuf and JSON are both accepted, as are gzip and deflate. `/v1/traces` also works.
 
+## Retiring a project
+
+**Retire** (on the Projects page or in the project's Settings) puts a project out of sight; **Restore** brings it back. It only changes what is shown: traces and totals stay, its keys keep accepting traces, and upkeep, alerts, the archive and lost-upload recovery still cover it.
+
+- The Projects page lists retired projects in a collapsed "Retired" section, with a note on any that received traces after being retired. The project switcher leaves them out.
+- All-project API calls (`/api/overview`, `/api/top`, `/api/trace-names`, `/api/traces`, `/api/search` without `projectId`) leave them out and say how many in `retiredExcluded`; add `includeRetired=true` for everything. Calls that name a project always work.
+- The MCP tools do the same: name the project or pass `include_retired: true`.
+
 ## Watching for problems (MCP for AI agents)
 
 `https://trace.beenex.company/mcp` is an MCP server (Streamable HTTP) so AI agents can watch your apps and fix
@@ -65,6 +73,7 @@ issues while they are small. It is read-only.
   Each problem has the numbers and a sample trace.
 - `get_trace`, `get_observation`: the steps of a trace, and one step's full input and output.
 - `list_traces`, `search`, `usage`, `list_projects`.
+- Retired projects are left out unless named or `include_retired` is set; `problems` still reports their lost uploads.
 
 Auth is either `Authorization: Bearer <ADMIN_PASSWORD>` (every project) or a project's own keys,
 `Authorization: Basic base64(publicKey:secretKey)`. A project's keys can then read that project only, the way

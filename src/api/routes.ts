@@ -33,13 +33,36 @@ async function rows(p: Promise<unknown>): Promise<Row[]> {
   return (await p) as Row[];
 }
 
-async function listProjects(env: Env): Promise<{ id: string; name: string; created_at: number }[]> {
-  const { results } = await env.DB.prepare(`SELECT id, name, created_at FROM projects ORDER BY name COLLATE NOCASE, name`).all<{
-    id: string;
-    name: string;
-    created_at: number;
-  }>();
+interface ProjectRow {
+  id: string;
+  name: string;
+  created_at: number;
+  /** Set while the project is retired: hidden by default, otherwise working as before. */
+  retired_at: number | null;
+}
+
+/** Every project, retired ones included. */
+async function listProjects(env: Env): Promise<ProjectRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, name, created_at, retired_at FROM projects ORDER BY name COLLATE NOCASE, name`,
+  ).all<ProjectRow>();
   return results;
+}
+
+/**
+ * The projects a view covers: the one asked for (retired or not), or all of them. Retired projects
+ * are left out of "all" unless includeRetired=true; `retiredExcluded` says how many were, so a
+ * smaller total can't pass for the full one.
+ */
+async function projectsInView(
+  env: Env,
+  q: Record<string, string | undefined>,
+): Promise<{ projects: ProjectRow[]; retiredExcluded: number; excludedIds: string[] }> {
+  const all = await listProjects(env);
+  if (q.projectId) return { projects: all.filter((p) => p.id === q.projectId), retiredExcluded: 0, excludedIds: [] };
+  if (q.includeRetired === "true") return { projects: all, retiredExcluded: 0, excludedIds: [] };
+  const excludedIds = all.filter((p) => p.retired_at).map((p) => p.id);
+  return { projects: all.filter((p) => !p.retired_at), retiredExcluded: excludedIds.length, excludedIds };
 }
 
 /**
@@ -171,11 +194,25 @@ api.get("/api/projects", async (c) => {
         .catch(() => null),
     ),
   );
+  const received = await Promise.all(
+    projects.map((p) =>
+      p.retired_at
+        ? store(c.env, p.id)
+            .lastReceivedMs()
+            .catch(() => null)
+        : null,
+    ),
+  );
   const data = projects.map((p, i) => {
     const last = (stats[i] as { lastActivityMs?: unknown } | null)?.lastActivityMs;
+    const lastActivity = typeof last === "number" ? last : null;
+    // Arrival time of the newest spans; once those have expired, the time of the last activity.
+    const newest = Math.max(received[i] ?? 0, lastActivity ?? 0);
     return {
       ...p,
-      last_activity_ms: typeof last === "number" ? last : null,
+      retired_at: p.retired_at ?? null,
+      last_activity_ms: lastActivity,
+      received_after_retired_ms: p.retired_at && newest > p.retired_at ? newest : null,
       keys: keys.filter((k) => k.project_id === p.id),
       stats: stats[i],
     };
@@ -204,6 +241,24 @@ api.patch("/api/projects/:id", async (c) => {
   if (!body.name?.trim()) return c.json({ error: "name is required" }, 400);
   await c.env.DB.prepare(`UPDATE projects SET name = ? WHERE id = ?`).bind(body.name.trim(), c.req.param("id")).run();
   return c.json({ ok: true });
+});
+
+/**
+ * Retiring hides a project from the dashboard's lists and all-project views, nothing else: keys,
+ * ingest, stored data and upkeep go on as before. Retiring twice keeps the first date.
+ */
+api.post("/api/projects/:id/retire", async (c) => {
+  const row = await c.env.DB.prepare(`UPDATE projects SET retired_at = COALESCE(retired_at, ?) WHERE id = ? RETURNING retired_at`)
+    .bind(Date.now(), c.req.param("id"))
+    .first<{ retired_at: number }>();
+  if (!row) return c.json({ error: "project not found" }, 404);
+  return c.json({ ok: true, retired_at: row.retired_at });
+});
+
+api.post("/api/projects/:id/restore", async (c) => {
+  const row = await c.env.DB.prepare(`UPDATE projects SET retired_at = NULL WHERE id = ? RETURNING id`).bind(c.req.param("id")).first();
+  if (!row) return c.json({ error: "project not found" }, 404);
+  return c.json({ ok: true, retired_at: null });
 });
 
 api.post("/api/projects/:id/keys", async (c) => {
@@ -402,7 +457,7 @@ api.get("/api/overview", async (c) => {
   // Sub-hour buckets are read from observations, which only exist inside the hot window.
   const bucket = effectiveBucket(parseBucket(q.bucket), from, to, Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY);
   const groupBy = q.groupBy === "project" ? "project" : (q.groupBy as "model" | "type" | "environment" | undefined) ?? null;
-  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  const { projects, retiredExcluded } = await projectsInView(c.env, q);
   const perProject = await Promise.all(
     projects.map(async (p) => {
       const result = await rows(
@@ -433,6 +488,7 @@ api.get("/api/overview", async (c) => {
     bucket,
     groupBy,
     projects: projects.map((p) => ({ id: p.id, name: p.name })),
+    retiredExcluded,
     totals,
     series,
   });
@@ -443,7 +499,7 @@ api.get("/api/top", async (c) => {
   const { from, to } = range(q);
   const dim = ["user", "session", "service", "name"].includes(q.dim ?? "") ? q.dim! : "user";
   const limit = Math.min(Number(q.limit ?? 50) || 50, 200);
-  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  const { projects, retiredExcluded } = await projectsInView(c.env, q);
   const perProject = await Promise.all(projects.map((p) => rows(store(c.env, p.id).dimTop({ from, to, dim, limit }))));
   const merged = new Map<string, Row>();
   for (const row of perProject.flat()) {
@@ -458,7 +514,7 @@ api.get("/api/top", async (c) => {
   const data = [...merged.values()]
     .sort((a, b) => Number(b.cost) - Number(a.cost) || Number(b.total_tokens) - Number(a.total_tokens))
     .slice(0, limit);
-  return c.json({ dim, from, to, data });
+  return c.json({ dim, from, to, retiredExcluded, data });
 });
 
 /**
@@ -470,7 +526,7 @@ api.get("/api/trace-names", async (c) => {
   const q = c.req.query();
   const { from, to } = range(q);
   const limit = Math.min(Math.max(Number(q.limit ?? 10) || 10, 1), 100);
-  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  const { projects, retiredExcluded } = await projectsInView(c.env, q);
   // Across several projects, ask each for more names so the merged top list is right.
   const perProjectLimit = projects.length > 1 ? Math.max(limit, 100) : limit;
   const parts = await Promise.all(
@@ -480,7 +536,7 @@ api.get("/api/trace-names", async (c) => {
     ),
   );
   const keptFromMs = Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY;
-  return c.json({ from, to, keptFromMs, ...mergeTraceNames(parts, limit) });
+  return c.json({ from, to, keptFromMs, retiredExcluded, ...mergeTraceNames(parts, limit) });
 });
 
 api.get("/api/traces", async (c) => {
@@ -497,7 +553,7 @@ api.get("/api/traces", async (c) => {
     environment: q.environment,
     errorsOnly: q.errorsOnly === "true",
   };
-  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  const { projects, retiredExcluded } = await projectsInView(c.env, q);
   const perProject = await Promise.all(
     projects.map(async (p) => (await rows(store(c.env, p.id).listTraces(query))).map((t): Row => ({ ...t, project_id: p.id }))),
   );
@@ -506,7 +562,7 @@ api.get("/api/traces", async (c) => {
     .sort((a, b) => Number(b.start_ms) - Number(a.start_ms))
     .slice(0, limit);
   const nextBefore = data.length === limit ? Number(data[data.length - 1]!.start_ms) : null;
-  return c.json({ data, nextBefore });
+  return c.json({ data, nextBefore, retiredExcluded });
 });
 
 api.get("/api/projects/:id/traces/:traceId", async (c) => {
@@ -526,7 +582,7 @@ api.get("/api/search", async (c) => {
   const text = (q.q ?? "").trim();
   if (!text) return c.json({ data: [] });
   const mode = q.mode === "semantic" ? "semantic" : "keyword";
-  const projects = (await listProjects(c.env)).filter((p) => !q.projectId || p.id === q.projectId);
+  const { projects, retiredExcluded, excludedIds } = await projectsInView(c.env, q);
 
   if (mode === "keyword") {
     const perProject = await Promise.all(
@@ -536,11 +592,11 @@ api.get("/api/search", async (c) => {
       .flat()
       .sort((a, b) => Number(b.start_ms) - Number(a.start_ms))
       .slice(0, 100);
-    return c.json({ mode, data });
+    return c.json({ mode, retiredExcluded, data });
   }
 
   if (!c.env.VECTORS || !c.env.AI) return c.json({ mode, data: [], error: "semantic search is not configured" });
-  const hits = await semanticSearch(c.env, text, { projectId: q.projectId, topK: 30 });
+  const hits = await semanticSearch(c.env, text, { projectId: q.projectId, excludeProjectIds: excludedIds, topK: 30 });
   const byProject = new Map<string, string[]>();
   for (const h of hits) byProject.set(h.projectId, [...(byProject.get(h.projectId) ?? []), h.spanId]);
   const hydrated = (
@@ -554,7 +610,7 @@ api.get("/api/search", async (c) => {
   const data = hydrated
     .map((r) => ({ ...r, score: score.get(`${r.project_id}:${r.span_id}`) ?? 0 }))
     .sort((a, b) => b.score - a.score);
-  return c.json({ mode, data });
+  return c.json({ mode, retiredExcluded, data });
 });
 
 // ------------------------------------------------------------------ Anthropic org usage

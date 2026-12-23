@@ -16,7 +16,7 @@ import { findProblems, lostUploads, parseSince, type Problem } from "../watch/pr
 type Ctx = Context<{ Bindings: Env }>;
 type Row = Record<string, unknown>;
 type Scope = { kind: "admin" } | { kind: "project"; projectId: string };
-type Project = { id: string; name: string };
+type Project = { id: string; name: string; retired_at?: number | null };
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -26,9 +26,11 @@ const VERSION = "0.2.0";
 const INSTRUCTIONS = `BeeTrace records LLM traces (every model call, tool call and agent step, with tokens, cost, latency and errors) for BeeNex's apps.
 Watch loop: problems() first. It compares the last 24 h with the 7 days before and lists what is wrong or heading that way: new or rising errors and warnings, rising failure rate, empty answers, slower or costlier traces, traffic that stopped, models with no price. High severity first.
 Then get_trace(sampleTraceId) to see the steps, and get_observation(span_id) for one step's full input and output. list_traces and search find more examples. Fix the cause in the app's code or config, deploy, and check problems() again later: a fixed problem stops appearing.
-Times accept 30m, 24h, 7d or ISO timestamps. Full traces are kept 14 days; usage totals forever. Everything here is read-only.`;
+Times accept 30m, 24h, 7d or ISO timestamps. Full traces are kept 14 days; usage totals forever. Everything here is read-only.
+Retired projects (projects the owner put away) are left out when no project is named; name one, or pass include_retired: true, to read them.`;
 
 const projectArg = { type: "string", description: "Project name or id. Optional when your key belongs to one project." };
+const includeRetiredArg = { type: "boolean", description: "When no project is named, also cover retired projects (default false)." };
 const sinceArg = (fallback: string) => ({ type: "string", description: `Start of the window: 30m, 24h, 7d or an ISO timestamp (default ${fallback}).` });
 
 const TOOLS = [
@@ -42,13 +44,14 @@ const TOOLS = [
         project: projectArg,
         since: sinceArg("24h"),
         baseline_days: { type: "number", description: "Days before the window to compare with (default 7, max 13)." },
+        include_retired: includeRetiredArg,
         min_severity: { type: "string", enum: ["high", "medium", "low"], description: "Leave out less severe problems (default low: show all)." },
       },
     },
   },
   {
     name: "list_projects",
-    description: "Projects this key can read.",
+    description: "Projects this key can read. Retired ones come last, marked retired: true.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -58,6 +61,7 @@ const TOOLS = [
       type: "object",
       properties: {
         project: projectArg,
+        include_retired: includeRetiredArg,
         since: sinceArg("24h"),
         errors_only: { type: "boolean", description: "Only traces with at least one error." },
         name: { type: "string", description: "Exact trace name." },
@@ -97,6 +101,7 @@ const TOOLS = [
       properties: {
         query: { type: "string" },
         project: projectArg,
+        include_retired: includeRetiredArg,
         mode: { type: "string", enum: ["keyword", "semantic"] },
       },
       required: ["query"],
@@ -109,6 +114,7 @@ const TOOLS = [
       type: "object",
       properties: {
         project: projectArg,
+        include_retired: includeRetiredArg,
         since: sinceArg("7d"),
         group_by: { type: "string", enum: ["model", "type", "environment"] },
       },
@@ -131,23 +137,43 @@ async function resolveScope(c: Ctx): Promise<Scope | null> {
 }
 
 async function visibleProjects(env: Env, scope: Scope): Promise<Project[]> {
-  const { results } = await env.DB.prepare(`SELECT id, name FROM projects ORDER BY name`).all<Project>();
+  // Active projects first, so a name shared with a retired project means the active one.
+  const { results } = await env.DB.prepare(`SELECT id, name, retired_at FROM projects ORDER BY retired_at IS NOT NULL, name`).all<Project>();
   return scope.kind === "admin" ? results : results.filter((p) => p.id === scope.projectId);
 }
 
-/** The projects a call is about: the one named, or all visible ones when none is named. */
-async function pickProjects(env: Env, scope: Scope, name: unknown, required = false): Promise<Project[]> {
-  const projects = await visibleProjects(env, scope);
+const label = (p: Project) => (p.retired_at ? `${p.name} (retired)` : p.name);
+
+/**
+ * The projects a call is about: the one named (retired or not), or all visible ones when none is
+ * named. "All" leaves out retired projects unless asked for; a project's own key always reads it.
+ */
+async function pickProjects(env: Env, scope: Scope, args: Row, required = false): Promise<{ projects: Project[]; retired: Project[] }> {
+  const visible = await visibleProjects(env, scope);
+  const name = args.project;
   if (typeof name === "string" && name.trim()) {
     const wanted = name.trim().toLowerCase();
-    const found = projects.find((p) => p.id.toLowerCase() === wanted || p.name.toLowerCase() === wanted);
-    if (!found) throw new ToolError(`No project "${name}" for this key. Projects: ${projects.map((p) => p.name).join(", ") || "none"}.`);
-    return [found];
+    const found = visible.find((p) => p.id.toLowerCase() === wanted || p.name.toLowerCase() === wanted);
+    if (!found) throw new ToolError(`No project "${name}" for this key. Projects: ${visible.map(label).join(", ") || "none"}.`);
+    return { projects: [found], retired: [] };
   }
+  const keepAll = scope.kind === "project" || args.include_retired === true;
+  const projects = keepAll ? visible : visible.filter((p) => !p.retired_at);
   if (required && projects.length !== 1) {
-    throw new ToolError(`Name the project (project: name or id). Projects: ${projects.map((p) => p.name).join(", ")}.`);
+    throw new ToolError(`Name the project (project: name or id). Projects: ${visible.map(label).join(", ")}.`);
   }
-  return projects;
+  return { projects, retired: keepAll ? [] : visible.filter((p) => p.retired_at) };
+}
+
+async function lostUploadCounts(env: Env, projects: Project[]): Promise<{ project: string; lostUploads: number }[]> {
+  const { results } = await env.DB.prepare(`SELECT project_id, COUNT(*) AS n FROM dead_letters WHERE status = 'open' GROUP BY project_id`).all<{
+    project_id: string;
+    n: number;
+  }>();
+  return projects.flatMap((p) => {
+    const n = results.find((r) => r.project_id === p.id)?.n;
+    return n ? [{ project: p.name, lostUploads: n }] : [];
+  });
 }
 
 const clip = (v: unknown, n: number) => {
@@ -168,10 +194,15 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
 
   switch (name) {
     case "list_projects":
-      return (await visibleProjects(env, scope)).map((p) => ({ ...p, dashboard: `${origin}/project/${p.id}` }));
+      return (await visibleProjects(env, scope)).map((p) => ({
+        id: p.id,
+        name: p.name,
+        ...(p.retired_at ? { retired: true, retiredAt: iso(p.retired_at) } : {}),
+        dashboard: `${origin}/project/${p.id}`,
+      }));
 
     case "problems": {
-      const projects = await pickProjects(env, scope, args.project);
+      const { projects, retired } = await pickProjects(env, scope, args);
       const from = parseSince(args.since, now, DAY);
       const baselineDays = Math.min(Number(args.baseline_days) > 0 ? Number(args.baseline_days) : 7, 13);
       const baselineFrom = from - baselineDays * DAY;
@@ -190,10 +221,14 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
         }),
       );
       const shown = perProject.filter((x) => x.problems.length > 0);
+      // Lost data is reported whatever the project's state: retired means hidden, not abandoned.
+      const retiredLost = retired.length === 0 ? [] : await lostUploadCounts(env, retired);
       return {
         window: { from: iso(from), to: iso(now) },
         baseline: { from: iso(baselineFrom), to: iso(from) },
         projectsChecked: projects.length,
+        ...(retired.length > 0 && { retiredProjectsLeftOut: retired.length }),
+        ...(retiredLost.length > 0 && { lostUploadsInRetiredProjects: retiredLost }),
         problemCount: shown.reduce((s, x) => s + x.problems.length, 0),
         projects: shown.map(({ project, problems }) => ({
           project: project.name,
@@ -212,7 +247,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
     }
 
     case "list_traces": {
-      const projects = await pickProjects(env, scope, args.project);
+      const { projects } = await pickProjects(env, scope, args);
       const limit = num(args.limit, 20, 100);
       const query = {
         from: parseSince(args.since, now, DAY),
@@ -250,7 +285,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
     }
 
     case "get_trace": {
-      const [p] = await pickProjects(env, scope, args.project, true);
+      const { projects: [p] } = await pickProjects(env, scope, args, true);
       const result = (await store(env, p!.id).getTrace(String(args.trace_id ?? ""))) as { trace: Row | null; observations: Row[] };
       if (!result.trace && result.observations.length === 0) throw new ToolError("Trace not found (it may be older than the 14-day hot window).");
       const t = result.trace;
@@ -292,7 +327,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
     }
 
     case "get_observation": {
-      const [p] = await pickProjects(env, scope, args.project, true);
+      const { projects: [p] } = await pickProjects(env, scope, args, true);
       const row = (await store(env, p!.id).getObservation(String(args.span_id ?? ""))) as Row | null;
       if (!row) throw new ToolError("Observation not found (it may be older than the 14-day hot window).");
       const max = num(args.max_chars, 6000, 50_000);
@@ -303,12 +338,12 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
     case "search": {
       const text = String(args.query ?? "").trim();
       if (!text) throw new ToolError("query is required.");
-      const projects = await pickProjects(env, scope, args.project);
+      const { projects, retired } = await pickProjects(env, scope, args);
       if (args.mode === "semantic") {
         if (!env.VECTORS || !env.AI) throw new ToolError("Semantic search is not configured; use keyword.");
         const { semanticSearch } = await import("../search/vectors");
         const allowed = new Set(projects.map((p) => p.id));
-        const hits = (await semanticSearch(env, text, { projectId: projects.length === 1 ? projects[0]!.id : undefined, topK: 30 })).filter((h) =>
+        const hits = (await semanticSearch(env, text, { projectId: projects.length === 1 ? projects[0]!.id : undefined, excludeProjectIds: retired.map((p) => p.id), topK: 30 })).filter((h) =>
           allowed.has(h.projectId),
         );
         const byProject = new Map<string, string[]>();
@@ -332,7 +367,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
     }
 
     case "usage": {
-      const projects = await pickProjects(env, scope, args.project);
+      const { projects, retired } = await pickProjects(env, scope, args);
       const from = parseSince(args.since, now, 7 * DAY);
       const groupBy = ["model", "type", "environment"].includes(String(args.group_by)) ? (args.group_by as "model" | "type" | "environment") : null;
       const fields = ["observations", "errors", "generations", "total_tokens", "cost"] as const;
@@ -356,7 +391,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
           };
         }),
       );
-      return { from: iso(from), to: iso(now), projects: result };
+      return { from: iso(from), to: iso(now), ...(retired.length > 0 && { retiredProjectsLeftOut: retired.length }), projects: result };
     }
 
     default:
