@@ -156,6 +156,11 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
     await alert(env, { name: "reprice_done", level: "info", message: `priced ${r.repriced} calls`, extra: { project: msg.projectId, models: msg.models, ...r } });
     return { ...r };
   }
+  if (msg.kind === "recount") {
+    const r = await projectStore(env, msg.projectId).removeDoubleCounts(msg.before);
+    await alert(env, { name: "recount_done", level: "info", message: `corrected ${r.corrected} of ${r.returned} spans`, extra: { project: msg.projectId, before: msg.before, ...r } });
+    return { ...r };
+  }
   if (msg.kind === "reconcile") {
     const r = await reconcileUploads(env, msg);
     await alert(env, {
@@ -181,7 +186,7 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
  */
 async function handleDeadLetter(env: Env, message: Message<QueueMessage>): Promise<void> {
   const msg = message.body;
-  if (msg.kind === "reprice" || msg.kind === "reconcile") {
+  if (msg.kind === "reprice" || msg.kind === "reconcile" || msg.kind === "recount") {
     await alert(env, { name: "maintenance_failed", message: `${msg.kind} failed every retry`, extra: { project: msg.projectId } });
     return;
   }

@@ -89,7 +89,9 @@ export type MaintenanceMessage =
   /** Prices calls that were stored with no price (see ProjectStore.reprice). */
   | { kind: "reprice"; projectId: string; models: string[] }
   /** Re-queues uploads received in [from, to) that left no spans in the project store. */
-  | { kind: "reconcile"; projectId: string; from: number; to: number; dryRun?: boolean };
+  | { kind: "reconcile"; projectId: string; from: number; to: number; dryRun?: boolean }
+  /** Corrects usage counted twice for spans older than `before` (see ProjectStore.removeDoubleCounts). */
+  | { kind: "recount"; projectId: string; before: number };
 
 export type QueueMessage = IngestMessage | MaintenanceMessage;
 

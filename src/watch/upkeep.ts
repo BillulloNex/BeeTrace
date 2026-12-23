@@ -28,7 +28,7 @@ export async function hourlyUpkeep(env: Env): Promise<void> {
       await alert(env, { name: "upkeep_failed", message: errorText(err), extra: { project: id } });
     }
   }
-  await runOnce(env, "maintenance:2026-12-22", () => december22(env, projects.map((p) => p.id)));
+  await runOnce(env, "recount:2026-12-23", () => recountReplayed(env));
 }
 
 /** Runs a job the first time only. Marked as done before it runs: every job here can be redone by hand. */
@@ -40,22 +40,21 @@ export async function runOnce(env: Env, key: string, job: () => Promise<void>): 
 }
 
 /**
- * Repairs for the December 2026 audit: price the calls stored at $0 before their models had a
- * price, and queue again the uploads that were lost since the oldest raw file (December 3).
+ * The lost-upload search of December 23 also brought back uploads whose spans cleanup had deleted,
+ * counting their usage twice. Each project's oldest stored span, as logged just before that search.
  */
-async function december22(env: Env, projectIds: string[]): Promise<void> {
-  const send = (m: QueueMessage) => env.INGEST_QUEUE.send(m, { contentType: "json" });
-  for (const projectId of projectIds) {
-    await send({ kind: "reprice", projectId, models: ["claude-opus-5-6", "claude-sonnet-5-6"] });
-    await send({ kind: "reconcile", projectId, from: Date.parse("2026-12-03T00:00:00Z"), to: Date.now() - 3_600_000 });
-  }
-  // The cleanup failed from December 17 without its error being recorded. It asked Vectorize to
-  // delete up to 1000 vectors at once; ask for 1000 that don't exist to see what that answers.
-  if (!env.VECTORS) return;
-  try {
-    await env.VECTORS.deleteByIds(Array.from({ length: 1000 }, (_, i) => `probe:${i}`));
-    await alert(env, { name: "vector_probe", level: "info", message: "deleting 1000 ids at once is accepted" });
-  } catch (err) {
-    await alert(env, { name: "vector_probe", level: "info", message: `deleting 1000 ids at once fails: ${errorText(err)}` });
+const OLDEST_BEFORE_REPLAY: Record<string, number> = {
+  prj_ce1b2d4ce44a6d66: 1796298572186,
+  prj_0ce544ad9d9b4adb: 1796312629280,
+  prj_aa42f11cdf2ce4a5: 1796793630493,
+  prj_3ccc694c696142a4: 1796778770251,
+  prj_0980112950d2c99b: 1796431697382,
+  prj_48dc3e211c2cca19: 1797469658607,
+};
+
+async function recountReplayed(env: Env): Promise<void> {
+  for (const [projectId, before] of Object.entries(OLDEST_BEFORE_REPLAY)) {
+    const message: QueueMessage = { kind: "recount", projectId, before };
+    await env.INGEST_QUEUE.send(message, { contentType: "json" });
   }
 }

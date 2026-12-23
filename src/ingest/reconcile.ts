@@ -5,12 +5,16 @@
  * either lost or held only spans that other uploads also delivered. Queueing the second kind again
  * changes nothing: the store skips identical spans and never replaces a span with an older copy.
  *
+ * Uploads older than the hot window are left out: cleanup deletes their spans but keeps their usage
+ * totals, so ingesting them again would count that usage twice.
+ *
  * Covers OTLP uploads. Langfuse batch uploads are merged into spans without keeping their key.
  */
-import type { Env } from "../env";
+import { intVar, type Env } from "../env";
 import type { IngestMessage, MaintenanceMessage } from "../types";
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 /** More missing uploads than this means something else is wrong; report them, queue nothing. */
 const MAX_REQUEUE = 1000;
 
@@ -45,15 +49,17 @@ export async function reconcileUploads(env: Env, msg: Extract<MaintenanceMessage
     after = page.next;
   }
 
+  // A day of margin: an upload holds spans that started before it was received.
+  const from = Math.max(msg.from, Date.now() - (intVar(env.HOT_DAYS, 14) - 1) * DAY);
   let uploads = 0;
   const missing: { key: string; size: number }[] = [];
-  for (const prefix of hourPrefixes(msg.projectId, msg.from, msg.to)) {
+  for (const prefix of hourPrefixes(msg.projectId, from, msg.to)) {
     let cursor: string | undefined;
     do {
       const page: R2Objects = await env.RAW.list({ prefix, cursor, limit: 1000 });
       for (const o of page.objects) {
         const at = receivedAt(o.key);
-        if (o.key.endsWith(".langfuse.json") || !(at >= msg.from && at < msg.to)) continue;
+        if (o.key.endsWith(".langfuse.json") || !(at >= from && at < msg.to)) continue;
         uploads++;
         if (!known.has(o.key)) missing.push({ key: o.key, size: o.size });
       }

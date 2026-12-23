@@ -1228,6 +1228,75 @@ export class ProjectStore extends DurableObject<Env> {
     return result;
   }
 
+  /**
+   * Corrects totals after spans that cleanup had deleted were ingested again: totals outlive spans,
+   * so those spans were counted twice. `before` is the start of the oldest span stored before that
+   * happened, so every stored span older than it came back.
+   *
+   * Totals never count fewer spans than are stored. Where an hour counts at least as many extra
+   * spans as came back to it, each of those was counted before, and is subtracted once. Anywhere
+   * else nothing changes. Spans stay, and running it again changes nothing.
+   */
+  async removeDoubleCounts(before: number): Promise<{ returned: number; corrected: number; leftAlone: number; tokensRemoved: number; costRemoved: number }> {
+    const result = { returned: 0, corrected: 0, leftAlone: 0, tokensRemoved: 0, costRemoved: 0 };
+    this.ctx.storage.transactionSync(() => {
+      const groups = new Map<string, Contribution[]>();
+      const traces = new Map<string, Contribution[]>();
+      const add = (m: Map<string, Contribution[]>, key: string, c: Contribution) => void (m.get(key)?.push(c) ?? m.set(key, [c]));
+      for (const r of this.sql.exec(`SELECT trace_id, ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms < ?`, before)) {
+        const c = storedContribution(r);
+        result.returned++;
+        add(groups, JSON.stringify([c.hour, c.model, c.type, c.environment]), c);
+        add(traces, String(r.trace_id), c);
+      }
+      for (const back of groups.values()) {
+        const { hour, model, type, environment } = back[0]!;
+        const counted = this.sql
+          .exec(`SELECT observations AS n FROM rollup_hourly WHERE hour = ? AND model = ? AND type = ? AND environment = ?`, hour, model, type, environment)
+          .one().n;
+        const stored = this.sql
+          .exec(
+            `SELECT COUNT(*) AS n FROM observations WHERE start_ms >= ? AND start_ms < ? AND COALESCE(model, '') = ? AND type = ? AND environment = ?`,
+            hour,
+            hour + HOUR,
+            model,
+            type,
+            environment,
+          )
+          .one().n;
+        if (Number(counted) - Number(stored) < back.length) {
+          result.leftAlone += back.length;
+          continue;
+        }
+        for (const c of back) {
+          this.applyContribution(c, -1);
+          result.corrected++;
+          result.tokensRemoved += c.totalTokens;
+          result.costRemoved += c.cost;
+        }
+      }
+      // A trace that also has newer spans kept its row, and its counts, when the old ones went.
+      for (const [traceId, back] of traces) {
+        const stored = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM observations WHERE trace_id = ?`, traceId).one().n);
+        const sum = (f: (c: Contribution) => number) => back.reduce((s, c) => s + f(c), 0);
+        this.sql.exec(
+          `UPDATE traces SET observation_count = observation_count - ?, generation_count = generation_count - ?,
+             error_count = error_count - ?, total_tokens = total_tokens - ?, total_cost = total_cost - ?
+           WHERE trace_id = ? AND observation_count - ? >= ?`,
+          back.length,
+          sum((c) => c.generation),
+          sum((c) => c.error),
+          sum((c) => c.totalTokens),
+          sum((c) => c.cost),
+          traceId,
+          stored,
+          back.length,
+        );
+      }
+    });
+    return result;
+  }
+
   // ---------------------------------------------------------------- archive
 
   private queueForArchive(rowid: number): void {

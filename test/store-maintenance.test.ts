@@ -11,6 +11,7 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 const { ProjectStore } = await import("../src/store/project");
+const { reconcileUploads } = await import("../src/ingest/reconcile");
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -204,5 +205,52 @@ describe("replays", () => {
     expect(await store.ingest("prj", [{ ...o, ingestedAt: 1000, output: "old" }])).toMatchObject({ unchanged: 1, updated: 0 });
     expect((await store.getObservation("s"))!.output).toBe("new");
     expect(await store.ingest("prj", [{ ...o, ingestedAt: 3000, output: "newer" }])).toMatchObject({ updated: 1 });
+  });
+});
+
+describe("double counts", () => {
+  it("corrects totals of expired spans that were ingested again, and only those", async () => {
+    const { store, env } = make({ RETENTION_DELETE: "on" });
+    const old = NOW - 15 * DAY;
+    const expired = [obs(old), obs(old + 1), obs(old + 2, { traceId: "long" })];
+    await store.ingest("prj", [...expired, obs(NOW - DAY, { traceId: "long" })]);
+    const lost = obs(old, { model: "other" });
+    const before = await totals(store);
+    await store.alarm();
+    expect(await spanCount(store)).toBe(1);
+    env.RETENTION_DELETE = "off";
+    const oldest = Number((await store.stats()).oldestObservationMs);
+
+    // The same spans again, now at another price, and one that had never arrived.
+    await store.ingest("prj", [...expired.map((o) => ({ ...o, totalCost: 0.7, cost: { total: 0.7 } })), lost]);
+    expect((await totals(store)).n).toBe(before.n + 4);
+
+    expect(await store.removeDoubleCounts(oldest)).toMatchObject({ returned: 4, corrected: 3, leftAlone: 1 });
+    const after = await totals(store);
+    expect(after.n).toBe(before.n + 1);
+    expect(after.cost).toBeCloseTo(before.cost + 0.5);
+    expect(await spanCount(store)).toBe(5);
+    expect((await store.listTraces({ limit: 10 })).find((t) => t.trace_id === "long")).toMatchObject({ observation_count: 2 });
+
+    expect(await store.removeDoubleCounts(oldest)).toMatchObject({ corrected: 0, leftAlone: 4 });
+    expect(await totals(store)).toEqual(after);
+  });
+
+  it("the lost-upload search leaves out uploads cleanup may have expired", async () => {
+    const key = (t: number) => `raw/${new Date(t).toISOString().slice(0, 13).replace(/[-T]/g, "/")}/prj/${t}-abc.pb`;
+    const all = [key(NOW - 14 * DAY), key(NOW - 5 * DAY)];
+    const send = vi.fn(async (_m: { key: string }) => {});
+    const env = {
+      HOT_DAYS: "14",
+      PROJECT: { idFromName: (s: string) => s, get: () => ({ rawKeys: async () => ({ keys: [], next: null }) }) },
+      RAW: {
+        list: async ({ prefix }: { prefix: string }) => ({ objects: all.filter((k) => k.startsWith(prefix)).map((k) => ({ key: k, size: 1 })), truncated: false }),
+        head: async () => ({}),
+      },
+      INGEST_QUEUE: { send },
+    };
+    const r = await reconcileUploads(env as never, { kind: "reconcile", projectId: "prj", from: NOW - 20 * DAY, to: NOW });
+    expect(r).toMatchObject({ uploads: 1, missing: 1, queued: 1 });
+    expect(send.mock.calls[0]![0].key).toBe(all[1]);
   });
 });
