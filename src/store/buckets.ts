@@ -2,8 +2,8 @@
  * Chart bucket sizes for /api/overview.
  *
  * "hour" and "day" come from the hourly rollups (kept forever). "minute" and "5min" can't: they
- * are summed from the observations themselves, which only exist inside the hot window
- * (HOT_DAYS). A sub-hour request that reaches past the hot window, or spans more than
+ * are summed from the spans in the store, which cover the hot window (HOT_DAYS, less for a
+ * store that is nearly full). A sub-hour request that reaches past the hot window, or spans more than
  * MAX_FINE_SPAN_MS, is served with hour buckets instead and the response says so.
  */
 export type Bucket = "minute" | "5min" | "hour" | "day";

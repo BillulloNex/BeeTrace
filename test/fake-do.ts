@@ -29,12 +29,38 @@ export function fakeState() {
     sql,
     storage: {
       sql,
-      transactionSync: <T>(fn: () => T) => fn(),
+      transactionSync: <T>(fn: () => T) => {
+        db.exec("BEGIN");
+        try {
+          const r = fn();
+          db.exec("COMMIT");
+          return r;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
       getAlarm: async () => alarm.at,
       setAlarm: async (t: number) => {
         alarm.at = t;
       },
     },
     blockConcurrencyWhile: (fn: () => unknown) => fn(),
+  };
+}
+
+/** An R2 bucket in memory. `files` can be changed to lose or damage objects. */
+export function fakeBucket() {
+  const files = new Map<string, Uint8Array>();
+  const hooks: { beforeGet?: (key: string) => unknown } = {};
+  return {
+    files,
+    hooks,
+    put: async (key: string, value: ArrayBuffer) => void files.set(key, new Uint8Array(value)),
+    get: async (key: string) => {
+      await hooks.beforeGet?.(key);
+      const v = files.get(key);
+      return v ? { arrayBuffer: async () => v.slice().buffer } : null;
+    },
   };
 }

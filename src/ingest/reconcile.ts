@@ -5,8 +5,8 @@
  * either lost or held only spans that other uploads also delivered. Queueing the second kind again
  * changes nothing: the store skips identical spans and never replaces a span with an older copy.
  *
- * Uploads older than the hot window are left out: cleanup deletes their spans but keeps their usage
- * totals, so ingesting them again would count that usage twice.
+ * Uploads older than the hot window are left out: their spans have moved to R2, where the store's
+ * keys don't show them. (Queueing them again would be harmless, but slow.)
  *
  * Covers OTLP uploads. Langfuse batch uploads are merged into spans without keeping their key.
  */

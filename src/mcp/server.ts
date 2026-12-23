@@ -10,7 +10,9 @@
  */
 import type { Context } from "hono";
 import { authenticateProject, checkPassword } from "../auth";
+import { errorText } from "../alert";
 import type { Env } from "../env";
+import { UNREADABLE } from "../store/trace-files";
 import { findProblems, lostUploads, parseSince, type Problem } from "../watch/problems";
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -26,7 +28,7 @@ const VERSION = "0.2.0";
 const INSTRUCTIONS = `BeeTrace records LLM traces (every model call, tool call and agent step, with tokens, cost, latency and errors) for BeeNex's apps.
 Watch loop: problems() first. It compares the last 24 h with the 7 days before and lists what is wrong or heading that way: new or rising errors and warnings, rising failure rate, empty answers, slower or costlier traces, traffic that stopped, models with no price. High severity first.
 Then get_trace(sampleTraceId) to see the steps, and get_observation(span_id) for one step's full input and output. list_traces and search find more examples. Fix the cause in the app's code or config, deploy, and check problems() again later: a fixed problem stops appearing.
-Times accept 30m, 24h, 7d or ISO timestamps. Full traces are kept 14 days; usage totals forever. Everything here is read-only.
+Times accept 30m, 24h, 7d or ISO timestamps. Traces and usage totals are kept forever. Traces older than about 14 days open more slowly, need trace_id in get_observation, and are not covered by search. Everything here is read-only.
 Retired projects (projects the owner put away) are left out when no project is named; name one, or pass include_retired: true, to read them.`;
 
 const projectArg = { type: "string", description: "Project name or id. Optional when your key belongs to one project." };
@@ -88,6 +90,7 @@ const TOOLS = [
       properties: {
         project: projectArg,
         span_id: { type: "string" },
+        trace_id: { type: "string", description: "The trace it belongs to. Required for traces older than about 14 days." },
         max_chars: { type: "number", description: "Default 6000, max 50000." },
       },
       required: ["span_id"],
@@ -95,7 +98,7 @@ const TOOLS = [
   },
   {
     name: "search",
-    description: "Find steps by text in their name, input or output. keyword (default) or semantic.",
+    description: "Find steps by text in their name, input or output. keyword (default) or semantic. Covers recent traces only (about 14 days); find older ones with list_traces.",
     inputSchema: {
       type: "object",
       properties: {
@@ -286,10 +289,11 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
 
     case "get_trace": {
       const { projects: [p] } = await pickProjects(env, scope, args, true);
-      const result = (await store(env, p!.id).getTrace(String(args.trace_id ?? ""))) as { trace: Row | null; observations: Row[] };
-      if (!result.trace && result.observations.length === 0) throw new ToolError("Trace not found (it may be older than the 14-day hot window).");
+      const result = (await store(env, p!.id).getTrace(String(args.trace_id ?? ""))) as { trace: Row | null; observations: Row[]; fileError?: string };
+      if (!result.trace && result.observations.length === 0) throw new ToolError("Trace not found.");
       const t = result.trace;
       return {
+        ...(result.fileError && { incomplete: result.fileError }),
         trace: t && {
           traceId: t.trace_id,
           name: t.name,
@@ -328,8 +332,16 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
 
     case "get_observation": {
       const { projects: [p] } = await pickProjects(env, scope, args, true);
-      const row = (await store(env, p!.id).getObservation(String(args.span_id ?? ""))) as Row | null;
-      if (!row) throw new ToolError("Observation not found (it may be older than the 14-day hot window).");
+      const traceId = typeof args.trace_id === "string" && args.trace_id ? args.trace_id : undefined;
+      let row: Row | null;
+      try {
+        row = (await store(env, p!.id).getObservation(String(args.span_id ?? ""), traceId)) as Row | null;
+      } catch (err) {
+        const message = errorText(err);
+        if (message.includes(UNREADABLE)) throw new ToolError(message.slice(message.indexOf(UNREADABLE)));
+        throw err;
+      }
+      if (!row) throw new ToolError(traceId ? "Observation not found in this trace." : "Observation not found. If its trace is older than about 14 days, pass trace_id too.");
       const max = num(args.max_chars, 6000, 50_000);
       const { input, output, raw_key: _r, embedded: _e, ingested_ms: _i, ...rest } = row;
       return { ...rest, start: iso(row.start_ms), end: iso(row.end_ms), input: clip(input, max), output: clip(output, max) };

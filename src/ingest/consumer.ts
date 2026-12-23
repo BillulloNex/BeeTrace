@@ -6,7 +6,7 @@
  *
  * Delivery is at least once. The project store dedupes by span id + content hash and owns the
  * rollups, so processing an upload again (a retry, or a replay after a failure part-way) adds only
- * what is missing. The store also sends every new or changed span to the long-term archive.
+ * what is missing, also for traces that have moved to R2 since.
  */
 import { alert, errorText } from "../alert";
 import type { Env } from "../env";
@@ -156,11 +156,6 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
     await alert(env, { name: "reprice_done", level: "info", message: `priced ${r.repriced} calls`, extra: { project: msg.projectId, models: msg.models, ...r } });
     return { ...r };
   }
-  if (msg.kind === "recount") {
-    const r = await projectStore(env, msg.projectId).removeDoubleCounts(msg.before);
-    await alert(env, { name: "recount_done", level: "info", message: `corrected ${r.corrected} of ${r.returned} spans`, extra: { project: msg.projectId, before: msg.before, ...r } });
-    return { ...r };
-  }
   if (msg.kind === "reconcile") {
     const r = await reconcileUploads(env, msg);
     await alert(env, {
@@ -186,7 +181,7 @@ export async function processMessage(env: Env, msg: QueueMessage): Promise<Recor
  */
 async function handleDeadLetter(env: Env, message: Message<QueueMessage>): Promise<void> {
   const msg = message.body;
-  if (msg.kind === "reprice" || msg.kind === "reconcile" || msg.kind === "recount") {
+  if (msg.kind === "reprice" || msg.kind === "reconcile") {
     await alert(env, { name: "maintenance_failed", message: `${msg.kind} failed every retry`, extra: { project: msg.projectId } });
     return;
   }

@@ -109,8 +109,6 @@ export interface TopRow {
 export interface TraceNameCounts {
   from: number;
   to: number;
-  /** Traces older than this are no longer stored, so counts can't reach back further. */
-  keptFromMs: number;
   total: number;
   data: { name: string; count: number }[];
 }
@@ -183,6 +181,8 @@ export interface ObservationFull extends ObservationLight {
 export interface TraceDetail {
   trace: Omit<TraceRow, "project_id"> | null;
   observations: ObservationLight[];
+  /** Set when the trace is in long-term storage and that could not be read. */
+  fileError?: string;
 }
 
 export interface SearchRow {
@@ -280,10 +280,10 @@ export const api = {
   }) => request<{ data: TraceRow[]; nextBefore: number | null }>("GET", `/api/traces${qs(p)}`),
   trace: (projectId: string, traceId: string) =>
     request<TraceDetail>("GET", `/api/projects/${encodeURIComponent(projectId)}/traces/${encodeURIComponent(traceId)}`),
-  observation: (projectId: string, spanId: string) =>
+  observation: (projectId: string, spanId: string, traceId: string) =>
     request<ObservationFull>(
       "GET",
-      `/api/projects/${encodeURIComponent(projectId)}/observations/${encodeURIComponent(spanId)}`,
+      `/api/projects/${encodeURIComponent(projectId)}/observations/${encodeURIComponent(spanId)}${qs({ traceId })}`,
     ),
   search: (p: { q: string; mode: "keyword" | "semantic"; projectId?: string }) =>
     request<{ mode: string; data: SearchRow[]; error?: string }>("GET", `/api/search${qs(p)}`),

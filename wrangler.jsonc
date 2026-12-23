@@ -28,7 +28,11 @@
   ],
 
   // Raw OTLP payloads (expired after 30 days by a bucket lifecycle rule on raw/).
-  "r2_buckets": [{ "binding": "RAW", "bucket_name": "langflare-raw" }],
+  "r2_buckets": [
+    { "binding": "RAW", "bucket_name": "langflare-raw" },
+    // Old traces, kept forever: never add an expiry rule to this bucket.
+    { "binding": "TRACES", "bucket_name": "beetrace-traces" }
+  ],
 
   "queues": {
     "producers": [{ "binding": "INGEST_QUEUE", "queue": "langflare-ingest" }],
@@ -65,9 +69,10 @@
 
   "vars": {
     "HOT_DAYS": "14",
-    // "on" permanently deletes spans older than HOT_DAYS. Keep it off until the archive is on and
-    // checked against the stores (README, "Long-term archive").
-    "RETENTION_DELETE": "off",
+    // Moves traces older than HOT_DAYS (sooner when a store passes 7 GB) to R2; see README, "Old
+    // traces". "copy" writes and compares the files but deletes nothing; "off" does nothing. A list
+    // of project ids moves those projects and copies the others.
+    "MOVE_OLD_TRACES": "copy",
     // Operational alerts go to BeeLogs (send-only address, not a secret).
     "ALERT_DSN": "https://e232190271a4b168e4b39480ab03c9b3@logs.beenex.company/7",
     "VECTOR_DAYS": "30",

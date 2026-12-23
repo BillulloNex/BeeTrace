@@ -10,13 +10,15 @@ import {
   requireAdmin,
   sha256Hex,
 } from "../auth";
-import { intVar, type Env } from "../env";
-import { effectiveBucket, parseBucket } from "../store/buckets";
+import type { Env } from "../env";
+import { effectiveBucket, isSubHour, parseBucket } from "../store/buckets";
 import { semanticSearch } from "../search/vectors";
 import { forgetCustomModels } from "../pricing/custom";
 import { defaultPattern, expandPrices, validatePattern, type SimplePrices } from "../pricing/simple";
 import { syncAnthropicUsage } from "../sync/anthropic";
 import type { IngestMessage } from "../types";
+import { errorText } from "../alert";
+import { UNREADABLE } from "../store/trace-files";
 import { mergeTraceNames, type TraceNameCount } from "../store/trace-names";
 
 type App = { Bindings: Env };
@@ -443,21 +445,17 @@ api.post("/api/projects/:id/reconcile", async (c) => {
   return c.json({ queued: true }, 202);
 });
 
-/** Archive progress and stored spans per UTC day, to check the archive against. */
-api.get("/api/projects/:id/archive", async (c) => {
-  const s = store(c.env, c.req.param("id"));
-  return c.json({ ...(await s.archiveStatus()), days: await s.spansPerDay() });
-});
-
 // ------------------------------------------------------------------ analytics
 
 api.get("/api/overview", async (c) => {
   const q = c.req.query();
   const { from, to } = range(q);
-  // Sub-hour buckets are read from observations, which only exist inside the hot window.
-  const bucket = effectiveBucket(parseBucket(q.bucket), from, to, Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY);
   const groupBy = q.groupBy === "project" ? "project" : (q.groupBy as "model" | "type" | "environment" | undefined) ?? null;
   const { projects, retiredExcluded } = await projectsInView(c.env, q);
+  // Sub-hour buckets are read from the spans in the stores; a full store keeps fewer days of them.
+  const requested = parseBucket(q.bucket);
+  const spansFrom = isSubHour(requested) ? Math.max(0, ...(await Promise.all(projects.map(async (p) => store(c.env, p.id).completeFrom())))) : 0;
+  const bucket = effectiveBucket(requested, from, to, spansFrom);
   const perProject = await Promise.all(
     projects.map(async (p) => {
       const result = await rows(
@@ -517,11 +515,7 @@ api.get("/api/top", async (c) => {
   return c.json({ dim, from, to, retiredExcluded, data });
 });
 
-/**
- * Traces started in the range, and the most common trace names. Counted from stored trace rows,
- * which expire after HOT_DAYS; `keptFromMs` says where stored traces begin, so the dashboard can
- * say when a range reaches further back than that.
- */
+/** Traces started in the range, and the most common trace names. */
 api.get("/api/trace-names", async (c) => {
   const q = c.req.query();
   const { from, to } = range(q);
@@ -535,8 +529,7 @@ api.get("/api/trace-names", async (c) => {
         (await store(c.env, p.id).traceNames({ from, to, limit: perProjectLimit })) as { total: number; data: TraceNameCount[] },
     ),
   );
-  const keptFromMs = Date.now() - intVar(c.env.HOT_DAYS, 14) * DAY;
-  return c.json({ from, to, keptFromMs, retiredExcluded, ...mergeTraceNames(parts, limit) });
+  return c.json({ from, to, retiredExcluded, ...mergeTraceNames(parts, limit) });
 });
 
 api.get("/api/traces", async (c) => {
@@ -567,13 +560,22 @@ api.get("/api/traces", async (c) => {
 
 api.get("/api/projects/:id/traces/:traceId", async (c) => {
   const result = await store(c.env, c.req.param("id")).getTrace(c.req.param("traceId"));
-  if (!result.trace && result.observations.length === 0) return c.json({ error: "trace not found (it may be older than the hot window)" }, 404);
+  if (!result.trace && result.observations.length === 0) return c.json({ error: "trace not found" }, 404);
   return c.json(result);
 });
 
 api.get("/api/projects/:id/observations/:spanId", async (c) => {
-  const row = await store(c.env, c.req.param("id")).getObservation(c.req.param("spanId"));
-  if (!row) return c.json({ error: "observation not found" }, 404);
+  // Spans of old traces are in R2 and only found with their trace id.
+  const traceId = c.req.query("traceId");
+  let row: Row | null;
+  try {
+    row = (await store(c.env, c.req.param("id")).getObservation(c.req.param("spanId"), traceId)) as Row | null;
+  } catch (err) {
+    const message = errorText(err);
+    if (!message.includes(UNREADABLE)) throw err;
+    return c.json({ error: message.slice(message.indexOf(UNREADABLE)) }, 502);
+  }
+  if (!row) return c.json({ error: traceId ? "observation not found" : "observation not found (for an old trace, add ?traceId=)" }, 404);
   return c.json(row);
 });
 

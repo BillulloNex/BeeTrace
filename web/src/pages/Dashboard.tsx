@@ -121,12 +121,12 @@ export function DashboardPage() {
       {byModel.data && totals && totals.observations > 0 ? (
         <>
           <div className="mt-8">
-            <TraceNamesCard from={range.from} data={traceNames.data} isLoading={traceNames.isLoading} error={traceNames.error} />
+            <TraceNamesCard data={traceNames.data} isLoading={traceNames.isLoading} error={traceNames.error} />
           </div>
 
           {coarser ? (
             <Text className="mt-8">
-              Per-minute detail only exists while spans are kept (14 days by default), so this range is charted and counted by whole hours.
+              Per-minute detail only exists for recent traces (about 14 days), so this range is charted and counted by whole hours.
             </Text>
           ) : null}
           <div className={coarser ? "mt-4 grid gap-4 xl:grid-cols-2" : "mt-8 grid gap-4 xl:grid-cols-2"}>

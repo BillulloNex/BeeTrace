@@ -43,8 +43,8 @@ function flattenTree(observations: ObservationLight[]): Node[] {
   return out;
 }
 
-function ObservationPanel({ projectId, spanId }: { projectId: string; spanId: string }) {
-  const q = useQuery({ queryKey: ["observation", projectId, spanId], queryFn: () => api.observation(projectId, spanId) });
+function ObservationPanel({ projectId, traceId, spanId }: { projectId: string; traceId: string; spanId: string }) {
+  const q = useQuery({ queryKey: ["observation", projectId, spanId], queryFn: () => api.observation(projectId, spanId, traceId) });
   if (q.isLoading) return <LoadingState />;
   if (q.error) return <ErrorState error={q.error} />;
   const o = q.data!;
@@ -159,10 +159,10 @@ export function TraceDetailPage() {
   if (q.isLoading) return <LoadingState />;
   if (q.error) return <ErrorState error={q.error} />;
   const trace = q.data!.trace;
-  const start = Math.min(...nodes.map((n) => n.obs.start_ms));
-  const end = Math.max(...nodes.map((n) => n.obs.end_ms ?? n.obs.start_ms));
+  const start = nodes.length > 0 ? Math.min(...nodes.map((n) => n.obs.start_ms)) : (trace?.start_ms ?? 0);
+  const end = nodes.length > 0 ? Math.max(...nodes.map((n) => n.obs.end_ms ?? n.obs.start_ms)) : (trace?.end_ms ?? start);
   const span = Math.max(end - start, 1);
-  const selected = params.get("observation") ?? trace?.root_span_id ?? nodes[0]?.obs.span_id ?? null;
+  const selected = params.get("observation") ?? (nodes.some((n) => n.obs.span_id === trace?.root_span_id) ? trace?.root_span_id : null) ?? nodes[0]?.obs.span_id ?? null;
   const tags = parseJsonSafe<string[]>(trace?.tags ?? null, []);
 
   return (
@@ -202,6 +202,8 @@ export function TraceDetailPage() {
         ) : null}
         <span className="font-mono text-caption/5 text-subtle-foreground">{traceId}</span>
       </div>
+
+      {q.data!.fileError ? <ErrorState error={`${q.data!.fileError}. Its totals above are still right.`} /> : null}
 
       <div className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="self-start overflow-hidden rounded-xl bg-card p-1 shadow-raised lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto">
@@ -246,7 +248,7 @@ export function TraceDetailPage() {
             );
           })}
         </div>
-        <div className="min-w-0">{selected ? <ObservationPanel projectId={projectId} spanId={selected} /> : null}</div>
+        <div className="min-w-0">{selected ? <ObservationPanel projectId={projectId} traceId={traceId} spanId={selected} /> : null}</div>
       </div>
     </>
   );

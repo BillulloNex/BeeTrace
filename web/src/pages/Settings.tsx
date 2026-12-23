@@ -144,10 +144,10 @@ export function SettingsPage() {
       <section className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
         <div className="space-y-1">
           <Subheading>Storage</Subheading>
-          <Text>Full traces are kept for 14 days. Usage and cost totals are kept forever.</Text>
+          <Text>Traces and totals are kept forever. After about 14 days a trace moves to long-term storage: it stays in the lists and opens a little slower.</Text>
         </div>
         <DescriptionList>
-          <DescriptionTerm>Recent traces</DescriptionTerm>
+          <DescriptionTerm>Traces</DescriptionTerm>
           <DescriptionDetails>{fmtNum(project.stats?.traces ?? 0)}</DescriptionDetails>
           <DescriptionTerm>Recent observations</DescriptionTerm>
           <DescriptionDetails>{fmtNum(project.stats?.observations ?? 0)}</DescriptionDetails>

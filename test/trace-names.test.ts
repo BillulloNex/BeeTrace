@@ -65,7 +65,7 @@ describe("mergeTraceNames", () => {
 });
 
 describe("GET /api/trace-names", () => {
-  it("returns the total, top names and where stored traces begin, for one project", async () => {
+  it("returns the total and top names for one project", async () => {
     const traceNames = vi.fn(async () => ({ total: 18, data: [{ name: "Bee", count: 10 }, { name: "Chat titles", count: 8 }] }));
     const e = {
       HOT_DAYS: "14",
@@ -76,13 +76,10 @@ describe("GET /api/trace-names", () => {
       },
       PROJECT: { idFromName: (n: string) => n, get: () => ({ traceNames }) },
     };
-    const before = Date.now();
     const res = await api.request("/api/trace-names?projectId=prj_a&from=1000&to=2000&limit=10", {}, e);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { total: number; data: unknown[]; keptFromMs: number; from: number; to: number };
+    const body = (await res.json()) as { total: number; data: unknown[]; from: number; to: number };
     expect(body).toMatchObject({ from: 1000, to: 2000, total: 18, data: [{ name: "Bee", count: 10 }, { name: "Chat titles", count: 8 }] });
-    expect(body.keptFromMs).toBeGreaterThanOrEqual(before - 14 * 86_400_000);
-    expect(body.keptFromMs).toBeLessThanOrEqual(Date.now() - 14 * 86_400_000);
     expect(traceNames).toHaveBeenCalledTimes(1);
     expect(traceNames).toHaveBeenCalledWith({ from: 1000, to: 2000, limit: 10 });
   });

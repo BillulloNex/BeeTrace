@@ -1,11 +1,6 @@
 import type { QueueMessage } from "./types";
 import type { ProjectStore } from "./store/project";
 
-/** Minimal Pipelines stream binding surface (Basin Pipelines). */
-export interface PipelineBinding {
-  send(records: Record<string, unknown>[]): Promise<void>;
-}
-
 export interface Env {
   DB: D1Database;
   RAW: R2Bucket;
@@ -13,10 +8,11 @@ export interface Env {
   PROJECT: DurableObjectNamespace<ProjectStore>;
   AI?: Ai;
   VECTORS?: VectorizeIndex;
-  ARCHIVE?: PipelineBinding;
+  /** Old traces (src/store/trace-files.ts). Must never get an expiry rule. */
+  TRACES?: R2Bucket;
   ASSETS?: Fetcher;
 
-  /** Days of full traces kept in the project Durable Objects (rollups are kept forever). */
+  /** Days that spans stay in the project Durable Objects before their trace moves to R2. */
   HOT_DAYS?: string;
   /** Days that search vectors are kept. */
   VECTOR_DAYS?: string;
@@ -30,10 +26,10 @@ export interface Env {
   /** Sentry-protocol DSN (BeeLogs) that operational alerts go to. Send-only, so not a secret. */
   ALERT_DSN?: string;
   /**
-   * "on" lets the daily cleanup delete spans older than HOT_DAYS. Anything else keeps everything.
-   * Only turn it on once the archive holds the data (see README, "Long-term archive").
+   * Moving old traces to R2: "all", a list of project ids (the others only copy), "copy" (write and
+   * compare the files, delete nothing) or "off".
    */
-  RETENTION_DELETE?: string;
+  MOVE_OLD_TRACES?: string;
 
   /** Secrets */
   ADMIN_PASSWORD?: string;

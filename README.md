@@ -9,11 +9,11 @@ SDK / Claude Code ──OTLP/HTTP──▶ Worker ──▶ R2 (raw payload, 30 
                                    │
                                    └──▶ Queue ──▶ consumer
                                                   ├─▶ ProjectStore Durable Object (one per project)
-                                                  │     • recent spans and traces (HOT_DAYS, default 14)
+                                                  │     • recent spans (HOT_DAYS, default 14), all trace summaries
                                                   │     • exact hourly/daily token and cost rollups (kept forever)
                                                   │     • keyword search (SQLite FTS5)
                                                   ├─▶ Workers AI embeddings ─▶ Vectorize (semantic search, VECTOR_DAYS)
-                                                  └─▶ (from the Durable Object) Pipelines ─▶ Iceberg in R2 (long-term archive, optional)
+                                                  └─▶ (from the Durable Object) old traces ─▶ files in R2, kept forever
 Cron (hourly) ──▶ Anthropic Usage & Cost Analytics API ──▶ D1
 Dashboard (React, static assets) ──▶ /api/* on the same Worker
 ```
@@ -50,7 +50,7 @@ Create a project in the dashboard (**Projects → New project**). You get a publ
 
 ## Retiring a project
 
-**Retire** (on the Projects page or in the project's Settings) puts a project out of sight; **Restore** brings it back. It only changes what is shown: traces and totals stay, its keys keep accepting traces, and upkeep, alerts, the archive and lost-upload recovery still cover it.
+**Retire** (on the Projects page or in the project's Settings) puts a project out of sight; **Restore** brings it back. It only changes what is shown: traces and totals stay, its keys keep accepting traces, and upkeep, alerts, moving old traces and lost-upload recovery still cover it.
 
 - The Projects page lists retired projects in a collapsed "Retired" section, with a note on any that received traces after being retired. The project switcher leaves them out.
 - All-project API calls (`/api/overview`, `/api/top`, `/api/trace-names`, `/api/traces`, `/api/search` without `projectId`) leave them out and say how many in `retiredExcluded`; add `includeRetired=true` for everything. Calls that name a project always work.
@@ -99,7 +99,8 @@ is in `src/watch/problems.ts` (thresholds: 1.5x the baseline, at least 5 traces 
 | `ADMIN_PASSWORD` | secret | Dashboard login. Also accepted as `Authorization: Bearer` for scripts. |
 | `ANTHROPIC_ADMIN_KEY` | secret | Optional. Enables the Claude org usage sync. |
 | `LANGFUSE_SALT` | secret | Optional. Accepts API keys imported from a Langfuse instance (`POST /api/projects/:id/import-langfuse-key`). |
-| `HOT_DAYS` | var | Days of full traces kept in Durable Objects (default 14). Rollups are kept forever. |
+| `HOT_DAYS` | var | Days before a trace moves from its Durable Object to R2 (default 14). |
+| `MOVE_OLD_TRACES` | var | Moving old traces to R2: `all`, `off`, `copy` or project ids (see **Old traces**). |
 | `VECTOR_DAYS` | var | Days search vectors are kept (default 30). |
 | `EMBED_MODEL`, `EMBED_DIMS` | var | Embedding model and dimensions (`@cf/google/embeddinggemma-2`, 256). |
 
@@ -123,6 +124,7 @@ Pushes to `main` run tests and deploy through GitHub Actions. This needs the `CL
 ```sh
 wrangler d1 create langflare && wrangler d1 migrations apply langflare --remote
 wrangler r2 bucket create langflare-raw
+wrangler r2 bucket create beetrace-traces   # no expiry rule
 wrangler r2 bucket lifecycle add langflare-raw expire-raw raw/ --expire-days 30
 wrangler queues create langflare-ingest && wrangler queues create langflare-ingest-dlq
 wrangler vectorize create langflare-search --dimensions 256 --metric cosine
@@ -132,17 +134,23 @@ wrangler vectorize create-metadata-index langflare-search --property-name day --
 wrangler secret put ADMIN_PASSWORD
 ```
 
-## Long-term archive
+## Old traces
 
-Optional: every span, with its full input and output, in an Iceberg table in R2. Create a Basin Pipelines stream from `schema/archive-stream.json` with an R2 Data Catalog sink, then add `"pipelines": [{ "binding": "ARCHIVE", "stream": "<stream-id>" }]` to `wrangler.jsonc`.
+Nothing expires. When a trace is older than `HOT_DAYS` (14), its spans, with their full input and output, move from the project's Durable Object to files in the R2 bucket `beetrace-traces`. This runs by itself, every hour, in each project store's alarm.
 
-Once the binding is there, each project store archives what it already holds and then every new or changed span, from both ingest paths, within about 30 seconds. A span that changes is archived again: read the row with the latest `archived_at` per `project_id` and `span_id`. Pipelines drops records that don't match the schema without telling the sender, so compare the counts: `GET /api/projects/<id>/archive` gives the progress and the stored spans per UTC day.
+- **What stays in the store:** the trace's summary row (name, user, session, tags, times, tokens, cost, models, counts, a short preview) and the usage totals. Old traces stay in every list, filter and chart, and moving one never changes a total.
+- **Opening an old trace** in the dashboard, the API or MCP reads it back from R2, which is a little slower. API and MCP callers must pass the trace id to read one of its spans: `/api/projects/<id>/observations/<span>?traceId=<trace>`.
+- **Search** (keyword and semantic) only covers traces that are still in the store.
+- **Size limit.** A Durable Object stops accepting data at 10 GB. A store that passes 7 GB moves its oldest days sooner, until it is under 6.5 GB. Charts of ranges that start inside moved days count whole hours at their edges.
+- **Nothing is deleted without a checked copy.** Each file is written, read back and compared by hash before the spans are deleted, and only if the trace did not change meanwhile. A few moved traces per round are opened again and compared with what they looked like before.
+- **Late or repeated spans** of a moved trace are checked against its file, so they are neither lost nor counted twice. They move to R2 with the next round.
+- **Layout:** `traces/<project>/<trace>/<hash>.index.json.gz` (gzipped JSON: summary and spans) and, for large traces, `<hash>.part.jsonl.gz` files with the content. The current index is in the `file` column of the summary row. Never add an expiry rule to this bucket.
 
-**Cleanup.** `RETENTION_DELETE` in `wrangler.jsonc` controls whether spans older than `HOT_DAYS` are deleted, permanently, from the project stores. While it is `off`, stores keep growing; a Durable Object stops accepting data at 10 GB. Turn it `on` after checking the archive. With the archive on, a span is only deleted once Pipelines has confirmed it.
+`MOVE_OLD_TRACES` in `wrangler.jsonc`: `all`, `off`, `copy` (write and compare the files, delete nothing), or a list of project ids to move while the others only copy. With `off`, stores keep growing.
 
 ## Alerts
 
-Lost uploads, a failing archive or cleanup, and a store above 7.5 GB are sent to the Sentry-protocol address in `ALERT_DSN` (the `beetrace` project in BeeLogs), and always written to the Worker's log. Lost uploads also show on the dashboard and in the MCP `problems` tool.
+Lost uploads, traces that fail to move or can't be reopened, and a store above 7.5 GB are sent to the Sentry-protocol address in `ALERT_DSN` (the `beetrace` project in BeeLogs), and always written to the Worker's log. Store sizes and moves are logged there too (`store_status`, `traces_moved`). Lost uploads also show on the dashboard and in the MCP `problems` tool.
 
 ## Running alongside Langfuse (Claude Code Org)
 
@@ -155,4 +163,4 @@ The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (
 ## Not yet supported
 
 - Prompt management, datasets, evals and annotation queues.
-- Trace detail older than `HOT_DAYS` (it is in the archive; rollups and charts cover all history).
+- Text search inside traces that have moved to long-term storage.

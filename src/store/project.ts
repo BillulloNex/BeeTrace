@@ -1,6 +1,8 @@
 /**
  * One Durable Object per project. It is the source of truth for:
- *  - recent spans and traces (the "hot window", HOT_DAYS),
+ *  - recent spans (the "hot window": HOT_DAYS, or less when the store is nearly full); older traces
+ *    move to files in R2 and are read back from there (trace-files.ts),
+ *  - the summary row of every trace, kept forever,
  *  - exact token / cost rollups (kept forever, updated in the same transaction as the span),
  *  - keyword search (SQLite FTS5).
  *
@@ -17,7 +19,7 @@ import { BUCKET_MS, isSubHour, type Bucket } from "./buckets";
 import { fnv1a, pack, readableText, unpack, type PackedText } from "./codec";
 import { countTraceNames, type TraceNameCount } from "./trace-names";
 import { alert, errorText } from "../alert";
-import { encodeArchiveRecord } from "../ingest/archive";
+import { lightSpan, readIndex, readSpan, TraceFileWriter, type SpanRow, type TraceIndex } from "./trace-files";
 import { normalizeMessage, p95, type IssueGroup, type Signals, type TraceGroup } from "../watch/problems";
 
 const HOUR = 3_600_000;
@@ -26,13 +28,20 @@ const DAY = 86_400_000;
 const EXACT_DIM_SPAN_MS = 2 * DAY;
 const SCHEMA_VERSION = 1;
 
-/** Alarm pacing. New spans reach the archive within about ARCHIVE_DELAY. */
-const ARCHIVE_DELAY = 30_000;
-const RETENTION_EVERY = 6 * HOUR;
+/** How often a store looks for traces to move. */
+const MOVE_EVERY = HOUR;
 /** How long one alarm run keeps working before it hands over to the next one. */
 const ALARM_BUDGET = 60_000;
-/** Bytes per archive request (Pipelines allows 5 MB). */
-const ARCHIVE_SEND_BYTES = 4_500_000;
+/** Above the first size, traces move to R2 before they are HOT_DAYS old, until the store is under the second. */
+const FULL_BYTES = 7e9;
+const TARGET_BYTES = 6.5e9;
+/** A trace is left alone until nothing was added to it for this long. */
+const QUIET = HOUR;
+/** Small traces are moved a few at a time, up to this much content together. */
+const MOVE_TOGETHER = 8;
+const MOVE_TOGETHER_CHARS = 4_000_000;
+/** Preview length in the summary row of a moved trace; the file keeps the full preview. */
+const SHORT_PREVIEW_CHARS = 200;
 /** Vectorize refuses more ids than this in one call. */
 const VECTOR_DELETE_BATCH = 100;
 
@@ -59,6 +68,19 @@ export interface EmbedCandidate {
   model: string | null;
   startTime: number;
   text: string;
+}
+
+/** What one round of moving did, for the log. */
+interface MoveRun {
+  traces: number;
+  spans: number;
+  bytes: number;
+  failed: number;
+  firstError: string | null;
+  /** Moved traces opened again and compared with what they looked like before. */
+  reopened: number;
+  /** Latest span start among the traces moved. */
+  through: number;
 }
 
 export interface IngestResult {
@@ -200,6 +222,27 @@ interface TraceRow {
   root_span_id: string | null;
   service_name: string | null;
   models: string[];
+  /** The trace's current index file in R2, once it was moved there. */
+  file: string | null;
+}
+
+/** What identifies a stored version of a span: a copy is only good for exactly these. */
+const VERSION_COLUMNS = "rowid AS rid, span_id, hash, total_cost, ingested_ms";
+const versionOf = (rows: Row[]) => rows.map((r) => `${r.rid}|${r.span_id}|${r.hash}|${r.total_cost}|${r.ingested_ms}`).join("\n");
+
+/** A preview for the summary row of a moved trace: the readable start of the text. */
+function shortPreview(text: string | null): string | null {
+  if (text === null || text.length <= SHORT_PREVIEW_CHARS) return text;
+  // Usually JSON that was cut off, so it can't be parsed: take its text values one by one.
+  let out = "";
+  if (/^\s*[[{]/.test(text)) {
+    for (const m of text.matchAll(/(?:"(\w+)"\s*:\s*)?"((?:[^"\\]|\\.)*)(?:"(?!\s*:)|$)/g)) {
+      if (m[1] === "role" || m[1] === "type" || m[1] === "id" || !m[2]) continue;
+      out += `${m[2].replace(/\\[nrt]/g, " ").replace(/\\(["\\/])/g, "$1")} `;
+      if (out.length >= SHORT_PREVIEW_CHARS) break;
+    }
+  }
+  return (out.trim() || text.trim() || text).slice(0, SHORT_PREVIEW_CHARS);
 }
 
 const PREVIEW_CHARS = 2000;
@@ -215,15 +258,17 @@ export class ProjectStore extends DurableObject<Env> {
 
   private migrate(): void {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`);
-    // Spans still to be archived. Side tables instead of columns: adding an index to a multi-GB
-    // observations table could outlast the time a Durable Object has to start.
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS archive_outbox (rid INTEGER PRIMARY KEY, v INTEGER NOT NULL)`);
     // Search vectors of deleted spans, still to be removed from Vectorize.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS vector_deletes (span_id TEXT PRIMARY KEY)`);
     const row = this.sql.exec(`SELECT value FROM meta WHERE key = 'schema_version'`).toArray()[0];
     const version = row ? Number(row.value) : 0;
-    if (version >= SCHEMA_VERSION) return;
+    if (version < SCHEMA_VERSION) this.createTables();
+    // Adding a column doesn't rewrite the table, so it is quick on a store of any size.
+    const traces = this.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'traces'`).one();
+    if (!/\bfile TEXT\b/.test(String(traces.sql))) this.sql.exec(`ALTER TABLE traces ADD COLUMN file TEXT`);
+  }
 
+  private createTables(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS observations (
         span_id TEXT PRIMARY KEY,
@@ -345,7 +390,6 @@ export class ProjectStore extends DurableObject<Env> {
 
   async ingest(projectId: string, observations: Observation[]): Promise<IngestResult> {
     if (!this.getMeta("project_id")) this.setMeta("project_id", projectId);
-    this.startArchive();
 
     // Async work (hashing, compression) happens before the synchronous transaction.
     const prepared = await Promise.all(
@@ -357,25 +401,60 @@ export class ProjectStore extends DurableObject<Env> {
       }),
     );
 
-    const result: IngestResult = { inserted: 0, updated: 0, unchanged: 0, embed: [] };
-    const traces = new Map<string, TraceRow>();
-
-    this.ctx.storage.transactionSync(() => {
-      for (const p of prepared) {
-        const r = this.upsertObservation(p.o, p.hash, p.input, p.output, traces);
-        if (r === "unchanged") result.unchanged++;
-        else {
-          if (r === "inserted") result.inserted++;
-          else result.updated++;
-          const candidate = this.embedCandidate(p.o);
-          if (candidate) result.embed.push(candidate);
+    const ids = [...new Set(observations.map((o) => o.traceId))];
+    for (let attempt = 0; ; attempt++) {
+      // Spans can arrive for a trace that was moved to R2 (late, or delivered again): what is there
+      // counts as stored. If the trace moves while its file is read, read it again.
+      const files = this.traceFiles(ids);
+      const moved = await this.movedSpans(files);
+      const result: IngestResult = { inserted: 0, updated: 0, unchanged: 0, embed: [] };
+      const done = this.ctx.storage.transactionSync(() => {
+        const now = this.traceFiles(ids);
+        if (now.size !== files.size || [...now].some(([id, file]) => files.get(id) !== file)) return false;
+        const traces = new Map<string, TraceRow>();
+        for (const p of prepared) {
+          const r = this.upsertObservation(p.o, p.hash, p.input, p.output, traces, moved);
+          if (r === "unchanged") result.unchanged++;
+          else {
+            if (r === "inserted") result.inserted++;
+            else result.updated++;
+            const candidate = this.embedCandidate(p.o);
+            if (candidate) result.embed.push(candidate);
+          }
         }
+        for (const t of traces.values()) this.writeTrace(t);
+        return true;
+      });
+      if (done) {
+        await this.alarmWithin(HOUR);
+        return result;
       }
-      for (const t of traces.values()) this.writeTrace(t);
-    });
+      if (attempt >= 5) throw new Error("traces kept moving while their spans were stored; try again");
+    }
+  }
 
-    await this.alarmWithin(this.env.ARCHIVE ? ARCHIVE_DELAY : HOUR);
-    return result;
+  /** The R2 file of each of these traces that was moved. */
+  private traceFiles(traceIds: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < traceIds.length; i += 100) {
+      const chunk = traceIds.slice(i, i + 100);
+      for (const r of this.sql.exec(`SELECT trace_id, file FROM traces WHERE file IS NOT NULL AND trace_id IN (${chunk.map(() => "?").join(",")})`, ...chunk)) {
+        out.set(String(r.trace_id), String(r.file));
+      }
+    }
+    return out;
+  }
+
+  /** The spans in those files, by span id. Throws when one can't be read, so the upload is retried. */
+  private async movedSpans(files: Map<string, string>): Promise<Map<string, SpanRow>> {
+    const out = new Map<string, SpanRow>();
+    for (const [traceId, file] of files) for (const s of (await this.readTraceFile(traceId, file)).spans) out.set(s.span_id, lightSpan(s));
+    return out;
+  }
+
+  private readTraceFile(traceId: string, file: string): Promise<TraceIndex> {
+    if (!this.env.TRACES) throw new Error("the TRACES bucket binding is missing");
+    return readIndex(this.env.TRACES, this.getMeta("project_id") ?? "", traceId, file);
   }
 
   /** Makes sure an alarm runs within `ms`. Also restarts one that Cloudflare gave up retrying. */
@@ -385,9 +464,9 @@ export class ProjectStore extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  /** Called hourly for every project, so one without traffic is cleaned up and archived too. */
+  /** Called hourly for every project, so one without traffic moves its old traces too. */
   async keepAlarm(): Promise<void> {
-    await this.alarmWithin(RETENTION_EVERY);
+    await this.alarmWithin(60_000);
   }
 
   /**
@@ -415,7 +494,7 @@ export class ProjectStore extends DurableObject<Env> {
     const now = Date.now();
     const observations: Observation[] = [];
     for (const p of merged.values()) {
-      const existing = await this.getObservation(p.spanId);
+      const existing = await this.getObservation(p.spanId, p.traceId);
       const base: Observation = existing ? rowToObservation(projectId, existing) : emptyObservation(projectId, p.spanId, p.traceId, now);
       const f = p.fields;
       const traceRow = this.sql.exec(`SELECT name, user_id, session_id, tags, environment FROM traces WHERE trace_id = ?`, p.traceId).toArray()[0];
@@ -497,8 +576,9 @@ export class ProjectStore extends DurableObject<Env> {
     input: PackedText,
     output: PackedText,
     traces: Map<string, TraceRow>,
+    moved: Map<string, SpanRow>,
   ): "inserted" | "updated" | "unchanged" {
-    const existing = this.sql
+    const local = this.sql
       .exec(
         `SELECT rowid AS rid, hash, trace_id, type, model, environment, start_ms, end_ms, level, usage, total_cost,
                 total_tokens, user_id, session_id, service_name, name, ingested_ms
@@ -506,6 +586,7 @@ export class ProjectStore extends DurableObject<Env> {
         o.spanId,
       )
       .toArray()[0];
+    const existing: Row | undefined = local ?? moved.get(o.spanId);
     if (existing && existing.hash === hash) return "unchanged";
     // An upload that was delayed or replayed must not replace a newer version of the span.
     if (existing && Number(existing.ingested_ms) > o.ingestedAt) return "unchanged";
@@ -586,11 +667,10 @@ export class ProjectStore extends DurableObject<Env> {
       o.ingestedAt,
     );
 
-    const rowid = existing
-      ? Number(existing.rid)
+    const rowid = local
+      ? Number(local.rid)
       : Number(this.sql.exec(`SELECT rowid AS rid FROM observations WHERE span_id = ?`, o.spanId).one().rid);
-    this.indexText(rowid, o, existing !== undefined);
-    this.queueForArchive(rowid);
+    this.indexText(rowid, o, local !== undefined);
 
     const next = contribution({
       start_ms: o.startTime,
@@ -684,6 +764,7 @@ export class ProjectStore extends DurableObject<Env> {
           root_span_id: (row.root_span_id as string | null) ?? null,
           service_name: (row.service_name as string | null) ?? null,
           models: parseJson<string[]>(row.models, []),
+          file: (row.file as string | null) ?? null,
         }
       : {
           trace_id: traceId,
@@ -705,6 +786,7 @@ export class ProjectStore extends DurableObject<Env> {
           root_span_id: null,
           service_name: null,
           models: [],
+          file: null,
         };
     cache.set(traceId, t);
     return t;
@@ -738,8 +820,8 @@ export class ProjectStore extends DurableObject<Env> {
     this.sql.exec(
       `INSERT OR REPLACE INTO traces (trace_id, name, user_id, session_id, tags, environment, release, start_ms, end_ms,
          observation_count, generation_count, error_count, total_tokens, total_cost, input_preview, output_preview,
-         root_span_id, service_name, models, updated_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         root_span_id, service_name, models, updated_ms, file)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.trace_id,
       t.name,
       t.user_id,
@@ -760,6 +842,7 @@ export class ProjectStore extends DurableObject<Env> {
       t.service_name,
       JSON.stringify(t.models),
       Date.now(),
+      t.file,
     );
   }
 
@@ -829,21 +912,57 @@ export class ProjectStore extends DurableObject<Env> {
       .toArray();
   }
 
-  async getTrace(traceId: string): Promise<{ trace: Row | null; observations: Row[] }> {
+  /** A trace and its spans, from the store, R2 or both. `fileError` says when the R2 part can't be read. */
+  async getTrace(traceId: string): Promise<{ trace: Row | null; observations: Row[]; fileError?: string }> {
     const trace = this.sql.exec(`SELECT * FROM traces WHERE trace_id = ?`, traceId).toArray()[0] ?? null;
     const observations = this.sql
       .exec(`SELECT ${OBS_LIGHT_COLUMNS} FROM observations WHERE trace_id = ? ORDER BY start_ms LIMIT 10000`, traceId)
       .toArray();
-    return { trace, observations };
+    if (!trace?.file) return { trace, observations };
+    try {
+      const index = await this.readTraceFile(traceId, String(trace.file));
+      const here = new Set(observations.map((o) => o.span_id));
+      for (const s of index.spans) {
+        if (here.has(s.span_id)) continue;
+        const { hash: _h, raw_key: _r, ingested_ms: _i, ...light } = lightSpan(s);
+        observations.push(light);
+      }
+      observations.sort((a, b) => Number(a.start_ms) - Number(b.start_ms));
+      return { trace: { ...trace, ...this.fullPreviews(trace, index) }, observations: observations.slice(0, 10_000) };
+    } catch (err) {
+      return { trace, observations, fileError: errorText(err) };
+    }
   }
 
-  async getObservation(spanId: string): Promise<Row | null> {
+  /** The previews as they were before the summary row was shortened, unless they changed since. */
+  private fullPreviews(trace: Row, index: TraceIndex): { input_preview: string | null; output_preview: string | null } {
+    const pick = (column: "input_preview" | "output_preview") => {
+      const now = (trace[column] as string | null) ?? null;
+      const full = (index.trace[column] as string | null) ?? null;
+      return now === shortPreview(full) ? full : now;
+    };
+    return { input_preview: pick("input_preview"), output_preview: pick("output_preview") };
+  }
+
+  /** One span in full. A span that was moved to R2 is only found with its trace id. */
+  async getObservation(spanId: string, traceId?: string): Promise<Row | null> {
     const row = this.sql.exec(`SELECT * FROM observations WHERE span_id = ?`, spanId).toArray()[0];
-    if (!row) return null;
-    const input = await unpack(row.input, row.input_gz);
-    const output = await unpack(row.output, row.output_gz);
-    const { input_gz: _a, output_gz: _b, hash: _h, ...rest } = row;
-    return { ...rest, input, output };
+    if (row) {
+      const { hash: _h, ...rest } = await this.fullRow(row);
+      return rest;
+    }
+    const file = traceId ? this.traceFiles([traceId]).get(traceId) : undefined;
+    if (!traceId || !file) return null;
+    const found = await readSpan(this.env.TRACES!, await this.readTraceFile(traceId, file), spanId);
+    if (!found) return null;
+    const { hash: _h, ...rest } = found;
+    return rest;
+  }
+
+  /** A stored row with its input and output unpacked. */
+  private async fullRow(row: Row): Promise<Row> {
+    const { input_gz, output_gz, embedded: _e, ...rest } = row;
+    return { ...rest, input: await unpack(row.input, input_gz), output: await unpack(row.output, output_gz) };
   }
 
   async getObservationsLight(spanIds: string[]): Promise<Row[]> {
@@ -869,6 +988,11 @@ export class ProjectStore extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Every span that started since this time is in the store; counting older ones takes the rollups. */
+  completeFrom(): number {
+    return Math.max(Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY, Number(this.getMeta("moved_through_ms") ?? 0) + 1);
+  }
+
   async rollups(q: RollupQuery): Promise<Row[]> {
     const size = BUCKET_MS[q.bucket];
     // Local midnight = UTC midnight + offset (getTimezoneOffset is UTC minus local, e.g. 300 for EST).
@@ -886,7 +1010,7 @@ export class ProjectStore extends DurableObject<Env> {
     // Rollups are hourly. Whole hours inside [from, to) come from them; the partial hours at either
     // end come from the spans themselves, so "past 7 days" starts at the exact minute like Langfuse.
     // An edge older than the hot window (spans deleted) falls back to its whole hour.
-    const hotCutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
+    const hotCutoff = this.completeFrom();
     const exact: [number, number][] = [];
     let rFrom = Math.ceil(q.from / HOUR) * HOUR;
     let rTo = Math.floor(q.to / HOUR) * HOUR;
@@ -953,7 +1077,7 @@ export class ProjectStore extends DurableObject<Env> {
     const limit = Math.min(q.limit ?? 50, 500);
     // The dimension rollups are per UTC day. A short range inside the hot window (e.g. "past 5
     // min") is counted exactly from its observations instead of from whole days.
-    const hotCutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
+    const hotCutoff = this.completeFrom();
     if (q.to - q.from <= EXACT_DIM_SPAN_MS && q.from >= hotCutoff) {
       const acc = new Map<string, Row>();
       // Skip rows that can't carry this dimension (same rules as contribution()'s dims).
@@ -1001,8 +1125,7 @@ export class ProjectStore extends DurableObject<Env> {
   }
 
   /**
-   * Traces that started in [from, to), and how many per trace name. Trace rows expire with the hot
-   * window and no rollup keeps trace counts, so a longer range only counts what is still stored.
+   * Traces that started in [from, to), and how many per trace name.
    */
   async traceNames(q: { from: number; to: number; limit?: number }): Promise<{ total: number; data: TraceNameCount[] }> {
     return countTraceNames((query, ...args) => this.sql.exec(query, ...args).toArray(), { from: q.from, to: q.to, limit: q.limit ?? 10 });
@@ -1027,6 +1150,8 @@ export class ProjectStore extends DurableObject<Env> {
    * [baselineFrom, from). Both must fall within the hot window to be complete.
    */
   async signals(q: { from: number; to: number; baselineFrom: number }): Promise<Signals> {
+    // A full store keeps fewer days; compare with what is there, not with a period that looks quiet.
+    q = { ...q, baselineFrom: Math.min(q.from, Math.max(q.baselineFrom, Number(this.getMeta("moved_through_ms") ?? 0) + 1)) };
     const issueRows = this.sql
       .exec(
         `SELECT level, name, COALESCE(status_message, '') AS message,
@@ -1139,7 +1264,7 @@ export class ProjectStore extends DurableObject<Env> {
     const traces = this.sql.exec(`SELECT COUNT(*) AS n FROM traces`).one();
     // Newest activity, for ordering the project list. Both lookups are index seeks (obs_start,
     // rollup_hourly's primary key). Timestamps more than 5 minutes in the future are skipped so a
-    // client with a bad clock can't pin a project to the top. Observations expire after HOT_DAYS;
+    // client with a bad clock can't pin a project to the top. Spans leave the store after HOT_DAYS;
     // the hourly rollups don't, so they answer for projects that have been quiet longer than that.
     const ceiling = Date.now() + 5 * 60_000;
     const newestObs = this.sql.exec(`SELECT MAX(start_ms) AS t FROM observations WHERE start_ms <= ?`, ceiling).one().t;
@@ -1177,7 +1302,7 @@ export class ProjectStore extends DurableObject<Env> {
 
   /**
    * Prices calls to `models` that were stored with no price, for when a model's price arrived after
-   * its first calls. Calls that already have a cost, sent or calculated, are left alone. Rollups and
+   * its first calls. Only spans still in the store. Calls that already have a cost, sent or calculated, are left alone. Rollups and
    * traces move by exactly the added cost. Safe to repeat.
    */
   async reprice(
@@ -1186,7 +1311,6 @@ export class ProjectStore extends DurableObject<Env> {
   ): Promise<{ candidates: number; repriced: number; stillUnpriced: number; costAdded: number }> {
     const result = { candidates: 0, repriced: 0, stillUnpriced: 0, costAdded: 0 };
     if (models.length === 0) return result;
-    this.startArchive();
     let after = 0;
     for (;;) {
       const rows = this.sql
@@ -1227,232 +1351,226 @@ export class ProjectStore extends DurableObject<Env> {
             Number(r.rid),
           );
           this.sql.exec(`UPDATE traces SET total_cost = total_cost + ? WHERE trace_id = ?`, priced.total, String(r.trace_id));
-          this.queueForArchive(Number(r.rid));
           result.repriced++;
           result.costAdded += priced.total;
         }
       });
       await pause();
     }
-    if (result.repriced > 0) await this.alarmWithin(this.env.ARCHIVE ? ARCHIVE_DELAY : HOUR);
     return result;
   }
 
-  /**
-   * Corrects totals after spans that cleanup had deleted were ingested again: totals outlive spans,
-   * so those spans were counted twice. `before` is the start of the oldest span stored before that
-   * happened, so every stored span older than it came back.
-   *
-   * Totals never count fewer spans than are stored. Where an hour counts at least as many extra
-   * spans as came back to it, each of those was counted before, and is subtracted once. Anywhere
-   * else nothing changes. Spans stay, and running it again changes nothing.
-   */
-  async removeDoubleCounts(before: number): Promise<{ returned: number; corrected: number; leftAlone: number; tokensRemoved: number; costRemoved: number }> {
-    const result = { returned: 0, corrected: 0, leftAlone: 0, tokensRemoved: 0, costRemoved: 0 };
-    this.ctx.storage.transactionSync(() => {
-      const groups = new Map<string, Contribution[]>();
-      const traces = new Map<string, Contribution[]>();
-      const add = (m: Map<string, Contribution[]>, key: string, c: Contribution) => void (m.get(key)?.push(c) ?? m.set(key, [c]));
-      for (const r of this.sql.exec(`SELECT trace_id, ${CONTRIBUTION_COLUMNS} FROM observations WHERE start_ms < ?`, before)) {
-        const c = storedContribution(r);
-        result.returned++;
-        add(groups, JSON.stringify([c.hour, c.model, c.type, c.environment]), c);
-        add(traces, String(r.trace_id), c);
-      }
-      for (const back of groups.values()) {
-        const { hour, model, type, environment } = back[0]!;
-        const counted = this.sql
-          .exec(`SELECT observations AS n FROM rollup_hourly WHERE hour = ? AND model = ? AND type = ? AND environment = ?`, hour, model, type, environment)
-          .one().n;
-        const stored = this.sql
-          .exec(
-            `SELECT COUNT(*) AS n FROM observations WHERE start_ms >= ? AND start_ms < ? AND COALESCE(model, '') = ? AND type = ? AND environment = ?`,
-            hour,
-            hour + HOUR,
-            model,
-            type,
-            environment,
-          )
-          .one().n;
-        if (Number(counted) - Number(stored) < back.length) {
-          result.leftAlone += back.length;
-          continue;
-        }
-        for (const c of back) {
-          this.applyContribution(c, -1);
-          result.corrected++;
-          result.tokensRemoved += c.totalTokens;
-          result.costRemoved += c.cost;
-        }
-      }
-      // A trace that also has newer spans kept its row, and its counts, when the old ones went.
-      for (const [traceId, back] of traces) {
-        const stored = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM observations WHERE trace_id = ?`, traceId).one().n);
-        const sum = (f: (c: Contribution) => number) => back.reduce((s, c) => s + f(c), 0);
-        this.sql.exec(
-          `UPDATE traces SET observation_count = observation_count - ?, generation_count = generation_count - ?,
-             error_count = error_count - ?, total_tokens = total_tokens - ?, total_cost = total_cost - ?
-           WHERE trace_id = ? AND observation_count - ? >= ?`,
-          back.length,
-          sum((c) => c.generation),
-          sum((c) => c.error),
-          sum((c) => c.totalTokens),
-          sum((c) => c.cost),
-          traceId,
-          stored,
-          back.length,
-        );
-      }
-    });
-    return result;
-  }
-
-  // ---------------------------------------------------------------- archive
-
-  private queueForArchive(rowid: number): void {
-    if (!this.env.ARCHIVE) return;
-    // `v` changes when a span changes while it is being sent, so that version isn't marked as sent.
-    this.sql.exec(`INSERT INTO archive_outbox (rid, v) VALUES (?, 1) ON CONFLICT(rid) DO UPDATE SET v = v + 1`, rowid);
-  }
+  // ---------------------------------------------------------------- moving old traces to R2
 
   /**
-   * Spans stored before the archive was turned on: rowids in (next, end] are still to be sent.
-   * Null when the archive has never been on.
+   * MOVE_OLD_TRACES: "all" moves every project's old traces. A list of project ids moves those, and
+   * the others only copy: files are written and compared, and nothing is deleted. "copy" does that
+   * for all of them. Anything else does nothing.
    */
-  private archiveBackfill(): { next: number; end: number } | null {
-    const end = this.getMeta("archive_backfill_end");
-    return end === null ? null : { next: Number(this.getMeta("archive_backfill_next") ?? 0), end: Number(end) };
+  private moveMode(): "off" | "copy" | "move" {
+    const setting = this.env.MOVE_OLD_TRACES?.trim();
+    if (!setting || setting === "off" || !this.env.TRACES || !this.getMeta("project_id")) return "off";
+    if (setting === "all" || setting.split(",").some((id) => id.trim() === this.getMeta("project_id"))) return "move";
+    return setting === "copy" || setting.includes("prj_") ? "copy" : "off";
   }
 
-  /** The first time the archive is on: what is stored now is backfilled, later spans use the outbox. */
-  private startArchive(): void {
-    if (!this.env.ARCHIVE || this.archiveBackfill()) return;
-    const end = this.sql.exec(`SELECT COALESCE(MAX(rowid), 0) AS n FROM observations`).one().n;
-    this.setMeta("archive_backfill_next", "0");
-    this.setMeta("archive_backfill_end", String(end));
-  }
+  /** Returns true when there is more to do. */
+  private async moveOldTraces(deadline: number): Promise<boolean> {
+    const mode = this.moveMode();
+    if (mode === "off") return false;
+    const now = Date.now();
+    const cutoff = now - intVar(this.env.HOT_DAYS, 14) * DAY;
+    const size = () => this.sql.databaseSize;
+    const run: MoveRun = { traces: 0, spans: 0, bytes: 0, failed: 0, firstError: null, reopened: 0, through: 0 };
+    const sizeBefore = size();
+    const totalsBefore = this.totalsBefore(cutoff);
 
-  /** Archive progress, for checking the archive against the store. */
-  async archiveStatus(): Promise<{ enabled: boolean; pending: number; backfillNext: number | null; backfillEnd: number | null }> {
-    const b = this.archiveBackfill();
-    return {
-      enabled: Boolean(this.env.ARCHIVE),
-      pending: Number(this.sql.exec(`SELECT COUNT(*) AS n FROM archive_outbox`).one().n),
-      backfillNext: b?.next ?? null,
-      backfillEnd: b?.end ?? null,
-    };
-  }
-
-  /** Stored spans per UTC day of their start. */
-  async spansPerDay(): Promise<{ day: string; spans: number }[]> {
-    return this.sql
-      .exec(`SELECT CAST(start_ms / ${DAY} AS INTEGER) AS d, COUNT(*) AS n FROM observations GROUP BY d ORDER BY d`)
-      .toArray()
-      .map((r) => ({ day: new Date(Number(r.d) * DAY).toISOString().slice(0, 10), spans: Number(r.n) }));
-  }
-
-  /** Sends waiting spans to the archive until done or out of time. Returns true when some are left. */
-  private async archivePending(deadline: number): Promise<boolean> {
-    const archive = this.env.ARCHIVE;
-    const projectId = this.getMeta("project_id");
-    if (!archive || !projectId) return false;
-    this.startArchive();
-
-    for (;;) {
-      const backfill = this.archiveBackfill()!;
-      const waiting = this.sql.exec(`SELECT rid, v FROM archive_outbox ORDER BY rid LIMIT 500`).toArray();
-      const fromOutbox = waiting.length > 0;
-      const page = fromOutbox
-        ? waiting.map((r) => ({ rid: Number(r.rid), v: Number(r.v) }))
-        : this.sql
-            .exec(`SELECT rowid AS rid FROM observations WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT 500`, backfill.next, backfill.end)
-            .toArray()
-            .map((r) => ({ rid: Number(r.rid), v: 0 }));
-      if (page.length === 0) {
-        if (backfill.next < backfill.end) this.setMeta("archive_backfill_next", String(backfill.end));
-        return false;
-      }
-
-      let records: Record<string, unknown>[] = [];
-      let bytes = 0;
-      let covered: typeof page = [];
-      const send = async () => {
-        if (records.length > 0) await archive.send(records);
-        // Only now are these spans safe to delete.
-        const done = covered;
-        this.ctx.storage.transactionSync(() => {
-          if (fromOutbox) for (const c of done) this.sql.exec(`DELETE FROM archive_outbox WHERE rid = ? AND v = ?`, c.rid, c.v);
-          else if (done.length > 0) this.setMeta("archive_backfill_next", String(done[done.length - 1]!.rid));
-        });
-        records = [];
-        bytes = 0;
-        covered = [];
-      };
-      for (const item of page) {
-        const row = this.sql.exec(`SELECT * FROM observations WHERE rowid = ?`, item.rid).toArray()[0];
-        if (row) {
-          const input = await unpack(row.input, row.input_gz);
-          const output = await unpack(row.output, row.output_gz);
-          const encoded = encodeArchiveRecord(rowToObservation(projectId, { ...row, input, output }), Date.now());
-          if (bytes + encoded.bytes > ARCHIVE_SEND_BYTES) await send();
-          records.push(encoded.record);
-          bytes += encoded.bytes + 1;
+    let more = await this.moveBefore(cutoff, deadline, mode, run, () => false);
+    if (mode === "move" && !more) {
+      if (size() > FULL_BYTES) this.setMeta("making_room", "1");
+      if (this.getMeta("making_room") === "1") {
+        const enough = () => size() <= TARGET_BYTES;
+        // The oldest day first, down to the last six hours.
+        const steps: number[] = [];
+        for (let c = cutoff + DAY; c < now - DAY / 4; c += DAY) steps.push(c);
+        for (const c of [...steps, now - DAY / 4]) {
+          if (enough() || more) break;
+          more = await this.moveBefore(c, deadline, mode, run, enough);
         }
-        covered.push(item);
+        if (enough()) this.setMeta("making_room", "0");
+        else if (!more && size() > FULL_BYTES) {
+          await alert(this.env, {
+            name: "store_over_limit",
+            level: "error",
+            message: "a project store stays too large after moving everything that can move; it stops accepting data at 10 GB",
+            extra: { project: this.getMeta("project_id"), bytes: size() },
+          });
+        }
       }
-      await send();
-      if (Date.now() >= deadline) return true;
     }
+
+    if (run.traces > 0) {
+      await alert(this.env, {
+        name: mode === "move" ? "traces_moved" : "traces_copied",
+        level: "info",
+        message: `${run.traces} traces, ${run.spans} spans`,
+        extra: {
+          project: this.getMeta("project_id"),
+          ...run,
+          more,
+          storeBytesBefore: sizeBefore,
+          storeBytesAfter: size(),
+          // Totals of the time before the hot window, which only change if moving changes them.
+          totalsBefore,
+          totalsAfter: this.totalsBefore(cutoff),
+        },
+      });
+    }
+    if (run.failed > 0) throw new Error(`${run.failed} traces could not be moved and stay in the store: ${run.firstError}`);
+    return more;
   }
 
-  // ---------------------------------------------------------------- retention
+  private totalsBefore(time: number): Row {
+    return this.sql
+      .exec(`SELECT SUM(observations) AS spans, SUM(total_tokens) AS tokens, SUM(cost) AS cost FROM rollup_hourly WHERE hour < ?`, Math.floor(time / HOUR) * HOUR)
+      .one();
+  }
 
-  /**
-   * Deletes spans and traces older than the hot window; rollups stay. Only runs with
-   * RETENTION_DELETE=on, and never deletes a span the archive hasn't confirmed. Returns true when
-   * some are left.
-   */
-  private async deleteExpired(deadline: number): Promise<boolean> {
-    if (this.env.RETENTION_DELETE !== "on") return false;
-    const backfill = this.archiveBackfill();
-    if (backfill && !this.env.ARCHIVE) throw new Error("the archive was on and its binding is gone; deleting nothing");
-    if (!backfill && this.env.ARCHIVE) return false;
-    const cutoff = Date.now() - intVar(this.env.HOT_DAYS, 14) * DAY;
-    const sent = backfill ?? { next: 0, end: 0 };
-
+  /** Moves the traces that ended before `cutoff`, oldest first. Returns true when out of time. */
+  private async moveBefore(cutoff: number, deadline: number, mode: "copy" | "move", run: MoveRun, enough: () => boolean): Promise<boolean> {
+    // A copied trace stays, so copying remembers where it got to. A moved one is gone from the scan.
+    let after = mode === "copy" ? Number(this.getMeta("copied_through_ms") ?? 0) : 0;
+    const seen = new Set<string>();
     for (;;) {
-      const expired = this.sql
-        .exec(
-          `SELECT rowid AS rid, span_id, embedded FROM observations
-           WHERE start_ms < ? AND (rowid <= ? OR rowid > ?)
-             AND NOT EXISTS (SELECT 1 FROM archive_outbox a WHERE a.rid = observations.rowid)
-           LIMIT 500`,
-          cutoff,
-          sent.next,
-          sent.end,
-        )
+      if (enough()) return false;
+      const page = this.sql
+        .exec(`SELECT trace_id, start_ms FROM observations WHERE start_ms > ? AND start_ms < ? ORDER BY start_ms LIMIT 1000`, after, cutoff)
         .toArray();
-      this.ctx.storage.transactionSync(() => {
-        for (let i = 0; i < expired.length; i += 100) {
-          const chunk = expired.slice(i, i + 100);
-          const ids = chunk.map((r) => Number(r.rid));
-          const marks = ids.map(() => "?").join(",");
-          for (const r of chunk) if (Number(r.embedded) === 1) this.sql.exec(`INSERT OR IGNORE INTO vector_deletes (span_id) VALUES (?)`, r.span_id!);
-          this.sql.exec(`DELETE FROM obs_fts WHERE rowid IN (${marks})`, ...ids);
-          this.sql.exec(`DELETE FROM observations WHERE rowid IN (${marks})`, ...ids);
+      if (page.length === 0) return false;
+      after = Number(page[page.length - 1]!.start_ms);
+
+      const quietSince = Date.now() - QUIET;
+      const ids = [...new Set(page.map((r) => String(r.trace_id)))].filter((id) => !seen.has(id));
+      let group: string[] = [];
+      let groupChars = 0;
+      const flush = async () => {
+        const moving = group;
+        group = [];
+        groupChars = 0;
+        await Promise.all(
+          moving.map(async (id) => {
+            try {
+              await this.moveTrace(id, mode, run);
+            } catch (err) {
+              run.failed++;
+              run.firstError ??= `${id}: ${errorText(err)}`;
+            }
+          }),
+        );
+        // One bad trace must not hold up the rest, but if none works the problem is elsewhere.
+        if (run.failed >= 20 && run.failed > run.traces) throw new Error(`moving traces keeps failing: ${run.firstError}`);
+      };
+      for (const id of ids) {
+        seen.add(id);
+        const t = this.sql.exec(`SELECT end_ms, updated_ms FROM traces WHERE trace_id = ?`, id).toArray()[0];
+        if (!t || Number(t.end_ms) >= cutoff || Number(t.updated_ms) > quietSince) continue;
+        const chars = Number(
+          this.sql.exec(`SELECT SUM(input_chars + output_chars + 2000) AS n FROM observations WHERE trace_id = ?`, id).one().n,
+        );
+        if (group.length > 0 && groupChars + chars > MOVE_TOGETHER_CHARS) await flush();
+        group.push(id);
+        groupChars += chars;
+        if (group.length >= MOVE_TOGETHER) await flush();
+        if (enough()) break;
+        if (Date.now() >= deadline) {
+          await flush();
+          return true;
         }
-      });
-      if (expired.length < 500) break;
+      }
+      await flush();
+      if (mode === "copy") this.setMeta("copied_through_ms", String(after));
       if (Date.now() >= deadline) return true;
       await pause();
     }
-    this.sql.exec(
-      `DELETE FROM traces WHERE start_ms < ? AND end_ms < ?
-         AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.trace_id = traces.trace_id)`,
-      cutoff,
-      cutoff,
-    );
-    return false;
+  }
+
+  /**
+   * Writes a trace to R2, compares what R2 returns, and only then deletes its spans here. The
+   * summary row and the totals stay. If the trace changed meanwhile, nothing is deleted and it is
+   * tried again in a later round.
+   */
+  private async moveTrace(traceId: string, mode: "copy" | "move", run: MoveRun): Promise<void> {
+    const versions = () => this.sql.exec(`SELECT ${VERSION_COLUMNS} FROM observations WHERE trace_id = ? ORDER BY rowid`, traceId).toArray();
+    const summary = () => this.sql.exec(`SELECT * FROM traces WHERE trace_id = ?`, traceId).toArray()[0];
+    const trace = summary();
+    const rows = versions();
+    if (!trace || rows.length === 0) return;
+
+    // The first few of a round are opened before and after, through the same calls the dashboard uses.
+    const check = mode === "move" && run.reopened < 3 ? [...new Set([rows[0]!, rows[rows.length >> 1]!, rows[rows.length - 1]!].map((r) => String(r.span_id)))] : [];
+    if (check.length > 0) run.reopened++;
+    const before = check.length > 0 ? await this.snapshot(traceId, check) : "";
+
+    const prior = trace.file ? await this.readTraceFile(traceId, String(trace.file)) : null;
+    const writer = new TraceFileWriter(this.env.TRACES!, this.getMeta("project_id")!, traceId, prior);
+    let through = 0;
+    for (const v of rows) {
+      const row = this.sql.exec(`SELECT * FROM observations WHERE rowid = ?`, Number(v.rid)).toArray()[0];
+      if (!row) return; // changed meanwhile
+      through = Math.max(through, Number(row.start_ms));
+      await writer.add((await this.fullRow(row)) as SpanRow);
+    }
+    const { file: _f, updated_ms: _u, ...kept } = trace;
+    const { file, index } = await writer.finish({ ...kept, ...(prior && this.fullPreviews(trace, prior)) } as SpanRow);
+    const written = new Set(index.spans.map((s) => s.span_id));
+    if (rows.some((r) => !written.has(String(r.span_id)))) throw new Error("the file does not hold every span");
+
+    if (mode === "move") {
+      const moved = this.ctx.storage.transactionSync(() => {
+        const now = summary();
+        if (!now || now.file !== trace.file || versionOf(versions()) !== versionOf(rows)) return false;
+        for (let i = 0; i < rows.length; i += 100) {
+          const ids = rows.slice(i, i + 100).map((r) => Number(r.rid));
+          const marks = ids.map(() => "?").join(",");
+          this.sql.exec(`INSERT OR IGNORE INTO vector_deletes (span_id) SELECT span_id FROM observations WHERE embedded = 1 AND rowid IN (${marks})`, ...ids);
+          this.sql.exec(`DELETE FROM obs_fts WHERE rowid IN (${marks})`, ...ids);
+          this.sql.exec(`DELETE FROM observations WHERE rowid IN (${marks})`, ...ids);
+        }
+        this.sql.exec(
+          `UPDATE traces SET file = ?, input_preview = ?, output_preview = ? WHERE trace_id = ?`,
+          file,
+          shortPreview((now.input_preview as string | null) ?? null),
+          shortPreview((now.output_preview as string | null) ?? null),
+          traceId,
+        );
+        if (through > Number(this.getMeta("moved_through_ms") ?? 0)) this.setMeta("moved_through_ms", String(through));
+        return true;
+      });
+      if (!moved) return;
+      if (check.length > 0 && (await this.snapshot(traceId, check)) !== before) {
+        await alert(this.env, {
+          name: "moved_trace_differs",
+          level: "error",
+          message: "a trace opened from long-term storage does not look as it did before it was moved",
+          extra: { project: this.getMeta("project_id"), trace: traceId, file },
+        });
+      }
+    }
+    run.traces++;
+    run.spans += rows.length;
+    run.bytes += writer.bytes;
+    run.through = Math.max(run.through, through);
+  }
+
+  /** What the dashboard gets for a trace and some of its spans, in a form that can be compared. */
+  private async snapshot(traceId: string, spanIds: string[]): Promise<string> {
+    const { trace, observations } = await this.getTrace(traceId);
+    const { file: _f, ...summary } = trace ?? {};
+    const spans = [];
+    for (const id of spanIds) spans.push(await this.getObservation(id, traceId));
+    const sorted = (r: Row | null) => r && Object.entries(r).sort(([a], [b]) => (a < b ? -1 : 1));
+    const byId = [...observations].sort((a, b) => (String(a.span_id) < String(b.span_id) ? -1 : 1));
+    return JSON.stringify([sorted(summary), byId.map(sorted), spans.map(sorted)]);
   }
 
   /** Removes the search vectors of deleted spans. Returns true when some are left. */
@@ -1469,27 +1587,24 @@ export class ProjectStore extends DurableObject<Env> {
   }
 
   /**
-   * Archives new spans, deletes expired ones, then their search vectors. The steps are independent:
-   * one that fails raises an alert and is tried again later, and the others still run. The alarm
-   * itself never throws, because Cloudflare stops an alarm that keeps failing.
+   * Moves old traces to R2, then removes their search vectors. The steps are independent: one that
+   * fails raises an alert and is tried again later, and the others still run. The alarm itself never
+   * throws, because Cloudflare stops an alarm that keeps failing.
    */
   async alarm(): Promise<void> {
-    const project = this.getMeta("project_id");
-    let next = RETENTION_EVERY;
+    let next = MOVE_EVERY;
     const step = async (name: string, run: (deadline: number) => Promise<boolean>) => {
       try {
         if (await run(Date.now() + ALARM_BUDGET)) next = Math.min(next, 1_000);
       } catch (err) {
         next = Math.min(next, 15 * 60_000);
-        await alert(this.env, { name: `${name}_failed`, message: errorText(err), extra: { project } });
+        await alert(this.env, { name: `${name}_failed`, message: errorText(err), extra: { project: this.getMeta("project_id") } });
       }
     };
-    await step("archive", (d) => this.archivePending(d));
-    const due = Number(this.getMeta("retention_due_ms") ?? 0);
-    if (Date.now() >= due) {
-      await step("cleanup", async (d) => {
-        const more = await this.deleteExpired(d);
-        if (!more) this.setMeta("retention_due_ms", String(Date.now() + RETENTION_EVERY));
+    if (Date.now() >= Number(this.getMeta("move_due_ms") ?? 0)) {
+      await step("trace_move", async (d) => {
+        const more = await this.moveOldTraces(d);
+        if (!more) this.setMeta("move_due_ms", String(Date.now() + MOVE_EVERY));
         return more;
       });
       await step("vector_cleanup", (d) => this.deleteVectors(d));

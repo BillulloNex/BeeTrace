@@ -8,6 +8,7 @@ import { Input, InputGroup } from "../catalyst/input";
 import { Select } from "../catalyst/select";
 import { Switch, SwitchField } from "../catalyst/switch";
 import { Label } from "../catalyst/fieldset";
+import { Text } from "../catalyst/text";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../catalyst/table";
 import { useProject } from "../components/layout";
 import { TracesTable } from "../components/traces-table";
@@ -33,14 +34,18 @@ function Snippet({ text }: { text: string }) {
   );
 }
 
+const SEARCH_LIMIT = "Search covers recent traces only (about 14 days). Find older ones by time range, name, user or session.";
+
 function SearchResults({ projectId, q, mode }: { projectId: string; q: string; mode: "keyword" | "semantic" }) {
   const results = useQuery({ queryKey: ["search", projectId, q, mode], queryFn: () => api.search({ projectId, q, mode }) });
   if (results.isLoading) return <LoadingState label="Searching…" />;
   if (results.error) return <ErrorState error={results.error} />;
   const rows = results.data?.data ?? [];
   if (results.data?.error) return <ErrorState error={results.data.error} />;
-  if (rows.length === 0) return <EmptyState title="No matches">Search covers the last 14 days of traces.</EmptyState>;
+  if (rows.length === 0) return <EmptyState title="No matches">{SEARCH_LIMIT}</EmptyState>;
   return (
+    <>
+    <Text className="mt-4">{SEARCH_LIMIT}</Text>
     <Table dense className="mt-4">
       <TableHead>
         <TableRow>
@@ -74,6 +79,7 @@ function SearchResults({ projectId, q, mode }: { projectId: string; q: string; m
         ))}
       </TableBody>
     </Table>
+    </>
   );
 }
 
@@ -141,7 +147,7 @@ export function TracesPage() {
       ) : (
         <TracesTable
           filter={{ projectId, from: range.from, to: range.to, errorsOnly }}
-          empty={<EmptyState title="No traces in this time range">Traces are kept for 14 days; usage totals are kept forever.</EmptyState>}
+          empty={<EmptyState title="No traces in this time range">Try a longer time range.</EmptyState>}
         />
       )}
     </>
