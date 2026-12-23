@@ -13,6 +13,17 @@ describe("built-in price list", () => {
   });
 });
 
+describe("current Claude models", () => {
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("%s has a price", (model) => {
+    const usage = { input: 1000, output: 100, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200 };
+    const r = calculateCost({ model, usage, providedCost: null, modelParameters: null, metadata: null });
+    expect(r.source).toBe("calculated");
+    // Every usage key is priced, not just some of them.
+    expect(Object.keys(r.cost).sort()).toEqual([...Object.keys(usage), "total"].sort());
+    expect(r.total).toBeGreaterThan(0);
+  });
+});
+
 describe("simple prices", () => {
   it("expands the four prices to every usage alias and reads them back", () => {
     const map = expandPrices({ input: 1e-6, output: 5e-6, cache_read: 1e-7, cache_write: 1.25e-6 }, { web_search_requests: 0.01 });
