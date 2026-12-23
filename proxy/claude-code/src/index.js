@@ -1,9 +1,9 @@
-// Cloudflare Worker: Claude Code OTLP traces -> Langfuse.
-// Rewrites Claude Code span attributes into the fields Langfuse displays
+// Cloudflare Worker: Claude Code OTLP traces -> BeeTrace, with a copy to Langfuse.
+// Rewrites Claude Code span attributes into the fields both of them display
 // (input/output, usage, model, user, session) and holds the Langfuse keys
 // so they are never distributed to employee machines.
 //
-// Mirror: when MIRROR_BASE_URL is set (BeeTrace), every transformed request is also
+// Mirror: when MIRROR_BASE_URL is set (Langfuse), every transformed request is also
 // sent there in the background with the same keys. The client only ever sees the
 // primary (LANGFUSE_BASE_URL) response, so the mirror can't break tracing.
 

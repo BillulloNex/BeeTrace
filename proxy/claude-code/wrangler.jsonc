@@ -9,9 +9,10 @@
   "workers_dev": true,
   "observability": { "enabled": true },
   "vars": {
-    // Primary: its response is returned to Claude Code.
-    "LANGFUSE_BASE_URL": "https://fuse.beenex.cloud",
-    // Mirror: also receives every request, in the background. Remove to stop mirroring.
-    "MIRROR_BASE_URL": "https://trace.beenex.company"
+    // Primary: BeeTrace. Its response is returned to Claude Code.
+    "LANGFUSE_BASE_URL": "https://trace.beenex.company",
+    // Mirror: Langfuse also receives every request, in the background. Remove to stop mirroring
+    // (do this before Langfuse is turned off).
+    "MIRROR_BASE_URL": "https://fuse.beenex.cloud"
   }
 }
