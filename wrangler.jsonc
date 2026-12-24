@@ -42,7 +42,7 @@
         // One upload per invocation: a failure (above all running out of memory) uses up the
         // retries of that upload only, never of others that happened to be in the same batch.
         "max_batch_size": 1,
-        "max_concurrency": 10,
+        "max_concurrency": 25,
         "max_retries": 8,
         "dead_letter_queue": "langflare-ingest-dlq"
       },
