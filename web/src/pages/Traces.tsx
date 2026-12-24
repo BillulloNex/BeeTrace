@@ -10,7 +10,7 @@ import { Switch, SwitchField } from "../catalyst/switch";
 import { Label } from "../catalyst/fieldset";
 import { Text } from "../catalyst/text";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../catalyst/table";
-import { useProject } from "../components/layout";
+import { useProject, useProjects } from "../components/layout";
 import { TracesTable } from "../components/traces-table";
 import { EmptyState, ErrorState, LoadingState, TypeBadge } from "../components/ui";
 import { RangePicker, useRange } from "../components/time-range";
@@ -88,7 +88,10 @@ export function TracesPage() {
   const range = useRange("7d");
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
+  const projects = useProjects();
   const mode = params.get("mode") === "semantic" ? "semantic" : "keyword";
+  // Also shown on an old semantic link, so there is a way back to keyword search.
+  const showMode = projects.data?.semanticSearch || mode === "semantic";
   const errorsOnly = params.get("errors") === "1";
   const [draft, setDraft] = useState(q);
 
@@ -123,12 +126,12 @@ export function TracesPage() {
             />
           </InputGroup>
         </form>
-        <div>
+        {showMode ? <div>
           <Select aria-label="Search mode" value={mode} onChange={(e) => update({ mode: e.target.value === "semantic" ? "semantic" : null })}>
             <option value="keyword">Keyword</option>
             <option value="semantic">Semantic</option>
           </Select>
-        </div>
+        </div> : null}
         {!q ? (
           <>
             <div className="min-w-0 max-w-full">

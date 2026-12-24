@@ -9,6 +9,9 @@ import type { EmbedCandidate } from "../store/project";
 const DEFAULT_MODEL = "@cf/google/embeddinggemma-2";
 const BATCH = 32;
 
+/** Whether calls are embedded and semantic search works. */
+export const semanticSearchOn = (env: Env): boolean => env.EMBEDDINGS !== "off" && Boolean(env.AI && env.VECTORS);
+
 function extractVectors(result: unknown): number[][] {
   const r = result as Record<string, unknown> | null;
   const data = (r?.data ?? r?.embeddings ?? r?.result) as unknown;
@@ -27,6 +30,7 @@ function withTaskPrefix(text: string, kind: "document" | "query"): string {
 }
 
 export async function embedTexts(env: Env, texts: string[], kind: "document" | "query"): Promise<number[][]> {
+  if (env.EMBEDDINGS === "off") throw new Error("embeddings are turned off");
   if (!env.AI) throw new Error("AI binding missing");
   const model = env.EMBED_MODEL || DEFAULT_MODEL;
   const dims = intVar(env.EMBED_DIMS, 256);
@@ -45,7 +49,7 @@ export async function embedTexts(env: Env, texts: string[], kind: "document" | "
 }
 
 export async function embedAndIndex(env: Env, projectId: string, items: EmbedCandidate[]): Promise<string[]> {
-  if (!env.VECTORS || items.length === 0) return [];
+  if (!env.VECTORS || !semanticSearchOn(env) || items.length === 0) return [];
   const vectors = await embedTexts(
     env,
     items.map((i) => i.text),
@@ -78,7 +82,7 @@ export async function semanticSearch(
   query: string,
   opts: { projectId?: string; excludeProjectIds?: string[]; topK?: number; sinceDay?: number },
 ): Promise<SemanticHit[]> {
-  if (!env.VECTORS || !env.AI) return [];
+  if (!env.VECTORS || !semanticSearchOn(env)) return [];
   const [vector] = await embedTexts(env, [query], "query");
   const filter: VectorizeVectorMetadataFilter = {};
   const excluded = opts.projectId ? [] : (opts.excludeProjectIds ?? []);

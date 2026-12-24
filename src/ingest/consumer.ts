@@ -17,7 +17,7 @@ import { exportStore, importHistory } from "./history";
 import { convertLangfuseBatch } from "./langfuse-batch";
 import { mapSpan } from "./map";
 import { reconcileUploads } from "./reconcile";
-import { embedAndIndex } from "../search/vectors";
+import { embedAndIndex, semanticSearchOn } from "../search/vectors";
 import type { EmbedCandidate, IngestResult } from "../store/project";
 
 /** Observations are sent to the store in batches of about this many characters of content. */
@@ -42,7 +42,7 @@ const obsSize = (o: Observation) =>
 const projectStore = (env: Env, projectId: string) => env.PROJECT.get(env.PROJECT.idFromName(projectId));
 
 async function embedCandidates(env: Env, projectId: string, toEmbed: EmbedCandidate[]): Promise<number> {
-  if (toEmbed.length === 0 || !env.AI || !env.VECTORS) return 0;
+  if (toEmbed.length === 0 || !semanticSearchOn(env)) return 0;
   try {
     const done = await embedAndIndex(env, projectId, toEmbed);
     if (done.length > 0) await projectStore(env, projectId).markEmbedded(done);

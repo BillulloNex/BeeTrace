@@ -76,6 +76,9 @@
     // Operational alerts go to BeeLogs (send-only address, not a secret).
     "ALERT_DSN": "https://e232190271a4b168e4b39480ab03c9b3@logs.beenex.company/7",
     "VECTOR_DAYS": "30",
+    // "off": no Workers AI embedding calls. Startup credits stopped covering Workers AI on
+    // 2026-12-01 and nobody used semantic search. "on" embeds new calls again, not the ones missed.
+    "EMBEDDINGS": "off",
     "EMBED_MODEL": "@cf/google/embeddinggemma-2",
     "EMBED_DIMS": "256",
     // Langfuse mirror (src/ingest/mirror.ts): these projects' clients send only to BeeTrace,

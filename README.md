@@ -12,7 +12,7 @@ SDK / Claude Code ──OTLP/HTTP──▶ Worker ──▶ R2 (raw payload, 30 
                                                   │     • recent spans (HOT_DAYS, default 14), all trace summaries
                                                   │     • exact hourly/daily token and cost rollups (kept forever)
                                                   │     • keyword search (SQLite FTS5)
-                                                  ├─▶ Workers AI embeddings ─▶ Vectorize (semantic search, VECTOR_DAYS)
+                                                  ├─▶ Workers AI embeddings ─▶ Vectorize (semantic search, if EMBEDDINGS is on)
                                                   └─▶ (from the Durable Object) old traces ─▶ files in R2, kept forever
 Cron (hourly) ──▶ Anthropic Usage & Cost Analytics API ──▶ D1
 Dashboard (React, static assets) ──▶ /api/* on the same Worker
@@ -102,6 +102,7 @@ is in `src/watch/problems.ts` (thresholds: 1.5x the baseline, at least 5 traces 
 | `HOT_DAYS` | var | Days before a trace moves from its Durable Object to R2 (default 14). |
 | `MOVE_OLD_TRACES` | var | Moving old traces to R2: `all`, `off`, `copy` or project ids (see **Old traces**). |
 | `VECTOR_DAYS` | var | Days search vectors are kept (default 30). |
+| `EMBEDDINGS` | var | `off` stops all Workers AI embedding, so semantic search is unavailable; keyword search is unaffected. Production is `off`. |
 | `EMBED_MODEL`, `EMBED_DIMS` | var | Embedding model and dimensions (`@cf/google/embeddinggemma-2`, 256). |
 
 ## Development

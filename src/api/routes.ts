@@ -12,7 +12,7 @@ import {
 } from "../auth";
 import type { Env } from "../env";
 import { effectiveBucket, isSubHour, parseBucket } from "../store/buckets";
-import { semanticSearch } from "../search/vectors";
+import { semanticSearch, semanticSearchOn } from "../search/vectors";
 import { forgetCustomModels } from "../pricing/custom";
 import { defaultPattern, expandPrices, validatePattern, type SimplePrices } from "../pricing/simple";
 import { syncAnthropicUsage } from "../sync/anthropic";
@@ -219,7 +219,7 @@ api.get("/api/projects", async (c) => {
       stats: stats[i],
     };
   });
-  return c.json({ data: orderProjects(data) });
+  return c.json({ data: orderProjects(data), semanticSearch: semanticSearchOn(c.env) });
 });
 
 api.post("/api/projects", async (c) => {
@@ -597,7 +597,7 @@ api.get("/api/search", async (c) => {
     return c.json({ mode, retiredExcluded, data });
   }
 
-  if (!c.env.VECTORS || !c.env.AI) return c.json({ mode, data: [], error: "semantic search is not configured" });
+  if (!semanticSearchOn(c.env)) return c.json({ mode, data: [], error: "Semantic search is turned off. Use keyword search." });
   const hits = await semanticSearch(c.env, text, { projectId: q.projectId, excludeProjectIds: excludedIds, topK: 30 });
   const byProject = new Map<string, string[]>();
   for (const h of hits) byProject.set(h.projectId, [...(byProject.get(h.projectId) ?? []), h.spanId]);

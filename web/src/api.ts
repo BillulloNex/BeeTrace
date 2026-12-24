@@ -288,7 +288,7 @@ export const api = {
   search: (p: { q: string; mode: "keyword" | "semantic"; projectId?: string }) =>
     request<{ mode: string; data: SearchRow[]; error?: string }>("GET", `/api/search${qs(p)}`),
 
-  projects: () => request<{ data: Project[] }>("GET", "/api/projects"),
+  projects: () => request<{ data: Project[]; semanticSearch?: boolean }>("GET", "/api/projects"),
   createProject: (name: string) =>
     request<{ project: { id: string; name: string; created_at: number } } & NewKeys>("POST", "/api/projects", { name }),
   renameProject: (id: string, name: string) =>

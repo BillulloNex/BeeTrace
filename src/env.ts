@@ -16,6 +16,8 @@ export interface Env {
   HOT_DAYS?: string;
   /** Days that search vectors are kept. */
   VECTOR_DAYS?: string;
+  /** "off" stops all embedding (new calls and searches), so semantic search is unavailable. */
+  EMBEDDINGS?: string;
   EMBED_MODEL?: string;
   EMBED_DIMS?: string;
 

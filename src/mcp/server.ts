@@ -12,6 +12,7 @@ import type { Context } from "hono";
 import { authenticateProject, checkPassword } from "../auth";
 import { errorText } from "../alert";
 import type { Env } from "../env";
+import { semanticSearchOn } from "../search/vectors";
 import { UNREADABLE } from "../store/trace-files";
 import { findProblems, lostUploads, parseSince, type Problem } from "../watch/problems";
 
@@ -98,7 +99,7 @@ const TOOLS = [
   },
   {
     name: "search",
-    description: "Find steps by text in their name, input or output. keyword (default) or semantic. Covers recent traces only (about 14 days); find older ones with list_traces.",
+    description: "Find steps by text in their name, input or output. keyword (default) or semantic (only when embeddings are turned on). Covers recent traces only (about 14 days); find older ones with list_traces.",
     inputSchema: {
       type: "object",
       properties: {
@@ -352,7 +353,7 @@ async function callTool(c: Ctx, scope: Scope, name: string, args: Row): Promise<
       if (!text) throw new ToolError("query is required.");
       const { projects, retired } = await pickProjects(env, scope, args);
       if (args.mode === "semantic") {
-        if (!env.VECTORS || !env.AI) throw new ToolError("Semantic search is not configured; use keyword.");
+        if (!semanticSearchOn(env)) throw new ToolError("Semantic search is turned off; use keyword.");
         const { semanticSearch } = await import("../search/vectors");
         const allowed = new Set(projects.map((p) => p.id));
         const hits = (await semanticSearch(env, text, { projectId: projects.length === 1 ? projects[0]!.id : undefined, excludeProjectIds: retired.map((p) => p.id), topK: 30 })).filter((h) =>
