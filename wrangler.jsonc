@@ -72,7 +72,7 @@
     // Moves traces older than HOT_DAYS (sooner when a store passes 7 GB) to R2; see README, "Old
     // traces". "copy" writes and compares the files but deletes nothing; "off" does nothing. A list
     // of project ids moves those projects and copies the others.
-    "MOVE_OLD_TRACES": "copy",
+    "MOVE_OLD_TRACES": "prj_48dc3e211c2cca19",
     // Operational alerts go to BeeLogs (send-only address, not a secret).
     "ALERT_DSN": "https://e232190271a4b168e4b39480ab03c9b3@logs.beenex.company/7",
     "VECTOR_DAYS": "30",

@@ -88,8 +88,15 @@ async function read(bucket: R2Bucket, key: string, hash: string): Promise<string
 async function putVerified(bucket: R2Bucket, key: (hash: string) => string, text: string): Promise<{ hash: string; bytes: number }> {
   const hash = await sha(text);
   const gz = await gzipText(text);
-  await bucket.put(key(hash), gz);
-  await read(bucket, key(hash), hash);
+  try {
+    await bucket.put(key(hash), gz);
+    await read(bucket, key(hash), hash);
+  } catch {
+    // R2 fails now and then; writing the same file again is safe.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await bucket.put(key(hash), gz);
+    await read(bucket, key(hash), hash);
+  }
   return { hash, bytes: gz.byteLength };
 }
 
