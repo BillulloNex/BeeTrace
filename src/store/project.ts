@@ -1478,6 +1478,9 @@ export class ProjectStore extends DurableObject<Env> {
    * throws, because Cloudflare stops an alarm that keeps failing.
    */
   async alarm(): Promise<void> {
+    // If a deploy or crash cuts this run off, carry on soon. An upload may have set the next alarm an
+    // hour ahead by then, which takes the place of Cloudflare's own retry.
+    await this.ctx.storage.setAlarm(Date.now() + 2 * ALARM_BUDGET);
     let next = MOVE_EVERY;
     const step = async (name: string, run: (deadline: number) => Promise<boolean>) => {
       try {
@@ -1487,7 +1490,9 @@ export class ProjectStore extends DurableObject<Env> {
         await alert(this.env, { name: `${name}_failed`, message: errorText(err), extra: { project: this.getMeta("project_id") } });
       }
     };
-    if (Date.now() >= Number(this.getMeta("move_due_ms") ?? 0)) {
+    const due = Number(this.getMeta("move_due_ms") ?? 0);
+    if (Date.now() < due) next = Math.min(next, due - Date.now());
+    else {
       await step("trace_move", async (d) => {
         const more = await this.moveOldTraces(d);
         if (!more) this.setMeta("move_due_ms", String(Date.now() + MOVE_EVERY));
@@ -1495,8 +1500,7 @@ export class ProjectStore extends DurableObject<Env> {
       });
       await step("vector_cleanup", (d) => this.deleteVectors(d));
     }
-    // An upload that arrived meanwhile may have set an earlier alarm; keep it.
-    await this.alarmWithin(next);
+    await this.ctx.storage.setAlarm(Date.now() + Math.max(next, 1_000));
   }
 }
 

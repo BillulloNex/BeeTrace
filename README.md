@@ -144,9 +144,15 @@ Nothing expires. When a trace is older than `HOT_DAYS` (14), its spans, with the
 - **Size limit.** A Durable Object stops accepting data at 10 GB. A store that passes 7 GB moves its oldest days sooner, until it is under 6.5 GB. Charts of ranges that start inside moved days count whole hours at their edges.
 - **Nothing is deleted without a checked copy.** Each file is written, read back and compared by hash before the spans are deleted, and only if the trace did not change meanwhile. A few moved traces per round are opened again and compared with what they looked like before.
 - **Late or repeated spans** of a moved trace are checked against its file, so they are neither lost nor counted twice. They move to R2 with the next round.
-- **Layout:** `traces/<project>/<trace>/<hash>.index.json.gz` (gzipped JSON: summary and spans) and, for large traces, `<hash>.part.jsonl.gz` files with the content. The current index is in the `file` column of the summary row. Never add an expiry rule to this bucket.
+- **Layout:** `traces/<project>/<trace>/<hash>.index.json.gz` (gzipped JSON: summary and spans) and, for large traces, `<hash>.part.jsonl.gz` files with the content and `<hash>.page.json.gz` files when a trace has over 5,000 spans. The current index is in the `file` column of the summary row. Never add an expiry rule to this bucket.
 
 `MOVE_OLD_TRACES` in `wrangler.jsonc`: `all`, `off`, `copy` (write and compare the files, delete nothing), or a list of project ids to move while the others only copy. With `off`, stores keep growing.
+
+## Importing history from Langfuse
+
+`scripts/import-langfuse.py` turns Langfuse's ClickHouse tables (as Parquet) into files for the history import; its header explains the steps. Queue messages of kind `import` (`src/ingest/history.ts`) then write the traces straight to R2, and add only the summary rows and totals to the project stores. Spans BeeTrace already has are skipped, so running it again changes nothing. Costs and tokens stay as Langfuse stored them, and nothing goes to the Langfuse mirror.
+
+A message `{"kind":"export","projectId":"prj_...","prefix":"reports/<name>/","tables":["rollups","traces","spans"]}` writes what a store counts and holds to R2, to compare it with another system.
 
 ## Alerts
 

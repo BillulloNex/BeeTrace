@@ -298,4 +298,21 @@ describe("spans for a trace that was moved", () => {
     expect(await store.ingest("prj_a", [late])).toMatchObject({ unchanged: 1 });
     expect((await totals(store)).rollups).toEqual([2, 220, 1, 0]);
   });
+
+  it("carries on soon after a run that was cut off, and doesn't skip a round it wakes up early for", async () => {
+    const { store, state, TRACES } = make();
+    await store.ingest("prj_a", [obs(OLD)]);
+    vi.setSystemTime(NOW + 2 * HOUR);
+    TRACES.hooks.beforeGet = () => {
+      TRACES.hooks.beforeGet = undefined;
+      expect(state.alarm.at! - Date.now()).toBeLessThanOrEqual(120_000);
+    };
+    await store.alarm();
+    expect(TRACES.hooks.beforeGet).toBeUndefined();
+    expect(await stored(store)).toBe(0);
+    const due = state.alarm.at!;
+    vi.setSystemTime(due - 60_000);
+    await store.alarm();
+    expect(state.alarm.at! - due).toBeLessThanOrEqual(1_000);
+  });
 });
