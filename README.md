@@ -159,13 +159,11 @@ A message `{"kind":"export","projectId":"prj_...","prefix":"reports/<name>/","ta
 
 Lost uploads, traces that fail to move or can't be reopened, and a store above 7.5 GB are sent to the Sentry-protocol address in `ALERT_DSN` (the `beetrace` project in BeeLogs), and always written to the Worker's log. Store sizes and moves are logged there too (`store_status`, `traces_moved`). Lost uploads also show on the dashboard and in the MCP `problems` tool.
 
-## Running alongside Langfuse (Claude Code Org)
+## Claude Code Org, and the switched-off Langfuse copies
 
-The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (its address is set in the team's managed settings on claude.ai). The proxy forwards to BeeTrace (`LANGFUSE_BASE_URL`) and mirrors every request to Langfuse (`MIRROR_BASE_URL`) in the background; Claude Code only sees BeeTrace's response, so Langfuse being down doesn't affect it.
+The Claude Team's Claude Code sends traces to the proxy in `proxy/claude-code` (its address is set in the team's managed settings on claude.ai), which forwards them to BeeTrace (`LANGFUSE_BASE_URL`).
 
-1. Compare the two (complete hours since mirroring began, per model: calls, token types, cost):
-   `BEETRACE_ADMIN_PASSWORD=... python3 scripts/compare-with-langfuse.py --since 2026-12-03T02:00:00Z`
-2. Before turning Langfuse off, delete `MIRROR_BASE_URL` from `proxy/claude-code/wrangler.jsonc` and `MIRROR_BASE_URL` / `MIRROR_PUBLIC_KEYS` from `wrangler.jsonc`, then push to `main`.
+BeeTrace and the proxy used to copy traces to Langfuse as well. That was switched off on 2026-12-25. The code is still there but does nothing unless `MIRROR_BASE_URL` (and, for BeeTrace, `MIRROR_PUBLIC_KEYS`) is set in the matching `wrangler.jsonc`.
 
 ## Not yet supported
 

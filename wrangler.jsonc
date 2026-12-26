@@ -80,15 +80,6 @@
     // 2026-12-01 and nobody used semantic search. "on" embeds new calls again, not the ones missed.
     "EMBEDDINGS": "off",
     "EMBED_MODEL": "@cf/google/embeddinggemma-2",
-    "EMBED_DIMS": "256",
-    // Langfuse mirror (src/ingest/mirror.ts): these projects' clients send only to BeeTrace,
-    // so BeeTrace forwards their requests to Langfuse too. t3code (T3 Code Claude/Codex/Pi)
-    // antigravity, Merrivile-CAD (the merrivile Worker's LANGFUSE_BASE_URL points here) and
-    // everyparent (Cloud Functions geminiProxy, nlpProxy, query_rag in everyparentagent).
-    // Since 2026-12-23 also Claude Code, Codex and Cursor outside T3 (config files on the MacBook,
-    // Mac mini and Lenovo) and Thomas Command Center.
-    // Never list a key whose client also sends to Langfuse directly.
-    "MIRROR_BASE_URL": "https://fuse.beenex.cloud",
-    "MIRROR_PUBLIC_KEYS": "pk-lf-7f37c507-bf3c-4021-9c5e-46c2f990d6e0,pk-lf-a52bbe12-f8d5-4554-af67-8b3421f605ed,pk-lf-bed29637-ab2d-4a0b-8433-367153707d47,pk-lf-cef5a7c1-1a14-414b-9eed-c8fe42715a94,pk-lf-7bfb1ea9-374b-4027-9b6a-f73b96a81eb6,pk-lf-c92a6bca-36a7-412d-999c-2cab12e299e4,pk-lf-e3dc99e8-a625-4b4b-8c5c-28a50dc97337,pk-lf-540f56cc-611a-47ac-8969-428888c56795"
+    "EMBED_DIMS": "256"
   }
 }
